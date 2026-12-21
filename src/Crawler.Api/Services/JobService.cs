@@ -22,7 +22,7 @@ public class JobService(
 
         var job = new Job
         {
-            Id = Guid.NewGuid(), // always a new job, even for a URL that was crawled before
+            Id = SequentialGuid.Next(), // always a new job, even for a URL that was crawled before
             Url = request.Url!.Trim(),
             StartHost = url.Host,
             MaxDepth = maxDepth
