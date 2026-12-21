@@ -1,14 +1,17 @@
+/* Colors: text #1f2937 on white or on the light gray page, and the blue #1d4ed8, all above the 4.5:1 contrast of WCAG AA. */
 body {
   margin: 0;
   font-family: system-ui, sans-serif;
   line-height: 1.5;
   color: #1f2937;
+  background: #f3f4f6; /* the light gray page behind the white cards */
 }
 
 header {
   display: flex;
   gap: 2rem;
   padding: 0.75rem 1.5rem;
+  background: #fff;
   border-bottom: 1px solid #d1d5db;
 }
 
@@ -17,13 +20,54 @@ nav a.active { font-weight: bold; text-decoration: none; }
 main { max-width: 1000px; margin: 0 auto; padding: 1rem 1.5rem; }
 a { color: #1d4ed8; overflow-wrap: anywhere; }
 
+/* Cards: the form and the job details. */
+form, dl {
+  background: #fff;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  padding: 1.25rem;
+}
+
 form { display: grid; gap: 1rem; max-width: 500px; }
 label { display: grid; gap: 0.25rem; }
-input, form button { padding: 0.5rem; font: inherit; }
-form button { justify-self: start; cursor: pointer; }
 
-table { width: 100%; border-collapse: collapse; }
-th, td { padding: 0.5rem; border-bottom: 1px solid #d1d5db; text-align: left; }
+input {
+  padding: 0.5rem 0.65rem;
+  font: inherit;
+  border: 1px solid #9ca3af;
+  border-radius: 6px;
+}
+
+/* A clear outline for keyboard and mouse users. */
+input:focus-visible, button:focus-visible {
+  outline: 3px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+input:focus-visible { border-color: #1d4ed8; }
+
+/* The primary button (the submit button of the form). */
+form button {
+  justify-self: start;
+  padding: 0.55rem 1.25rem;
+  font: inherit;
+  font-weight: 600;
+  color: #fff;
+  background: #1d4ed8;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+form button:hover:not(:disabled) { background: #1e40af; }
+form button:disabled { background: #94a3b8; cursor: not-allowed; }
+
+/* Tables */
+table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #d1d5db; }
+th, td { padding: 0.5rem 0.75rem; border-bottom: 1px solid #d1d5db; text-align: left; }
+th { background: #e5e7eb; }
+tbody tr:hover { background: #eff6ff; }
 td:last-child { white-space: nowrap; }
 .paging { display: flex; gap: 1rem; margin-top: 1rem; }
 
@@ -32,11 +76,15 @@ dt { color: #4b5563; }
 dd { margin: 0; overflow-wrap: anywhere; }
 
 .muted { color: #4b5563; font-size: 0.9rem; }
-.error, .warning { padding: 0.5rem 0.75rem; border-left: 4px solid; }
-.error { background: #fef2f2; border-color: #b91c1c; color: #991b1b; }
-.warning { background: #fffbeb; border-color: #b45309; color: #92400e; }
 
-.badge { padding: 0.1rem 0.5rem; border-radius: 4px; font-size: 0.85rem; background: #e5e7eb; }
+/* Messages: the color is not the only sign, there is also the border and the text. */
+.error, .warning { padding: 0.5rem 0.75rem; border-left: 4px solid; border-radius: 4px; }
+.error { background: #fee2e2; border-color: #b91c1c; color: #7f1d1d; }
+.warning { background: #fef9c3; border-color: #a16207; color: #713f12; }
+
+/* Status badges: Pending gray, Running blue, Completed green, Failed red. The text of the badge is the status too. */
+.badge { padding: 0.1rem 0.5rem; border-radius: 4px; font-size: 0.85rem; background: #e5e7eb; color: #374151; }
+.badge.pending { background: #e5e7eb; color: #374151; }
 .badge.running { background: #dbeafe; color: #1e40af; }
 .badge.completed { background: #dcfce7; color: #166534; }
 .badge.failed { background: #fee2e2; color: #991b1b; }
