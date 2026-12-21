@@ -88,6 +88,7 @@ Tables: `Jobs`, `Pages`, `Edges`, `OutboxMessages`. Every table has `CreatedAt` 
 |---|---|
 | `Jobs.Id` is a **sequential GUID** | It is the clustered key. Random GUIDs cause page splits and a fragmented table; sequential ones always append at the end |
 | `Jobs.Url`, `Pages.NormalizedUrl` are `nvarchar(2048)`; `FailureReason`, `Error` are `nvarchar(1000)` | Not `nvarchar(max)`: the limit is explicit and a value can not grow without bound. The code respects it: messages are cut, the API checks the normalized URL length, and the worker does not store a link that is too long (it still counts in the ratio) |
+| `READ_COMMITTED_SNAPSHOT` is on (a migration) | Readers see the last committed row instead of waiting for locks, so the UI polling the status every 2 seconds never blocks the worker's writes (and the worker never blocks the UI). Checked: with an open write on a job row, a read times out without it and answers in 0 ms with it |
 | `Pages.DiscoveredFromPageId` has a foreign key to `Pages.Id` | The tree can't point to a page that does not exist |
 | Only the keys to `Jobs` **cascade**; every key to `Pages` is `NO ACTION` | SQL Server allows one cascade path per table. Deleting a job removes its pages and edges in one statement (about 0.3 s for 3,964 pages and 9,193 edges). Deleting one page that is still referenced is blocked. See the comment in `CrawlerDbContext` |
 

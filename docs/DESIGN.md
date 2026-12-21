@@ -203,6 +203,12 @@ erDiagram
 | `Jobs.FailureReason`, `Pages.Error` | `nvarchar(1000)` | Text for people. It is cut to 1000 characters (ending with `...`) before it is saved, so a long exception message can't make a save fail |
 | `Jobs.StartHost`, `LeaseOwner`, `Status` | `nvarchar(255)`, `(200)`, `(20)` | Host names are at most 253 characters |
 
+**Isolation level: READ_COMMITTED_SNAPSHOT**
+The migration `EnableReadCommittedSnapshot` turns on `READ_COMMITTED_SNAPSHOT` for the database. By default SQL Server readers take shared locks, so a `SELECT` waits while the worker has an uncommitted write on the same row (the job counters, the lease heartbeat, the pages of a page save). With row versioning, readers see the last committed version of the row and never wait, and the worker never waits for readers. The UI polls the job status every 2 seconds, so this matters: polling can't slow the crawl down. Checked on SQL Server: with an open write on a job row, a read of that row times out (error 1222) with the setting off, and answers in 0 ms with it on.
+- Why a migration: it is a database setting, so it must be repeatable on every environment, and a plain `CREATE DATABASE` does not set it (new databases are copied from `model`).
+- `ALTER DATABASE` can't run in a transaction, so the migration uses `suppressTransaction: true`. It uses `WITH ROLLBACK IMMEDIATE` (the switch needs exclusive access; other open connections are ended and reconnect) and `DB_NAME()`, so no database name is written in the code. It runs at API startup, before the worker starts.
+- Cost: row versions are kept in `tempdb`. Our transactions are short, so this is small.
+
 **Foreign keys and delete behavior**
 | Foreign key | On delete | Why |
 |---|---|---|
