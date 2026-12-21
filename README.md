@@ -142,7 +142,7 @@ The offset is committed only after the job is finished or the DLQ write succeeds
 
 - **SSRF protection:** the API rejects `localhost`, private and link-local IPs (including `169.254.169.254` and tricks like `http://2130706433`); the worker checks the resolved IP of every connection, including redirects.
 - No real secrets in the repository; configuration through `IOptions<T>` + environment variables, validated on startup.
-- Containers run as a non-root user.
+- The API and worker containers run as a non-root user.
 
 ## Assumptions
 
