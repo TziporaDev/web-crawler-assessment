@@ -19,4 +19,13 @@ public class JobsController(JobService service) : ControllerBase
     [HttpGet("{id}")]
     public Task<JobResponse> Get(Guid id, CancellationToken cancellationToken) =>
         service.GetAsync(id, cancellationToken);
+
+    [HttpGet("{id}/tree")]
+    public Task<TreeNode> GetTree(Guid id, CancellationToken cancellationToken) =>
+        service.GetTreeAsync(id, cancellationToken);
+
+    [HttpGet]
+    public Task<PagedResponse<JobSummary>> GetHistory(
+        CancellationToken cancellationToken, int page = 1, int? pageSize = null) =>
+        service.GetHistoryAsync(page, pageSize, cancellationToken);
 }

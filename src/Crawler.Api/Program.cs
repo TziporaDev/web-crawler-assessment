@@ -1,8 +1,10 @@
 using System.Text.Json.Serialization;
+using Crawler.Api.Background;
 using Crawler.Api.Errors;
 using Crawler.Api.Services;
 using Crawler.Core;
 using Crawler.Core.Options;
+using Crawler.Infrastructure.Messaging;
 using Crawler.Infrastructure.Persistence;
 using OpenTelemetry.Metrics;
 
@@ -15,13 +17,21 @@ builder.Services.AddOptions<CrawlerOptions>()
     .Validate(options => options.DefaultMaxDepth <= options.MaxAllowedDepth,
         "Crawler:DefaultMaxDepth must not be greater than Crawler:MaxAllowedDepth.")
     .ValidateOnStart();
-builder.Services.AddOptions<KafkaOptions>()
-    .BindConfiguration(KafkaOptions.Section)
+builder.Services.AddOptions<HistoryOptions>()
+    .BindConfiguration(HistoryOptions.Section)
+    .ValidateDataAnnotations()
+    .Validate(options => options.DefaultPageSize <= options.MaxPageSize,
+        "History:DefaultPageSize must not be greater than History:MaxPageSize.")
+    .ValidateOnStart();
+builder.Services.AddOptions<OutboxOptions>()
+    .BindConfiguration(OutboxOptions.Section)
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
 builder.Services.AddCrawlerDatabase(builder.Configuration);
+builder.Services.AddCrawlerKafka();
 builder.Services.AddScoped<JobService>();
+builder.Services.AddHostedService<OutboxPublisher>();
 builder.Services.AddErrorHandling();
 builder.Services.AddControllers().AddJsonOptions(options =>
 {
@@ -30,6 +40,7 @@ builder.Services.AddControllers().AddJsonOptions(options =>
 });
 builder.Services.AddOpenTelemetry()
     .WithMetrics(metrics => metrics.AddMeter(CrawlerMetrics.MeterName).AddPrometheusExporter());
+CrawlerMetrics.RegisterOutboxGauge();
 
 var app = builder.Build();
 

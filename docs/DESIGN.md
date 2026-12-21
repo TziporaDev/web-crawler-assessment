@@ -147,6 +147,7 @@ erDiagram
         int PagesCrawled
         int PagesFailed
         bit LimitReached
+        decimal AverageRatio
         nvarchar LeaseOwner
         datetime2 LeaseUntil
         datetime2 UpdatedAt
@@ -200,7 +201,7 @@ erDiagram
 | `IX_Jobs_CreatedAt (CreatedAt DESC)` | History: most recent first + paging (`OFFSET/FETCH`) |
 | `UX_Pages_JobId_UrlHash (JobId, UrlHash)` UNIQUE | Idempotency + de-dup. Hash (SHA-256) because SQL Server index keys are limited to 1700 bytes and URLs can be longer |
 | `PK_Edges (JobId, ParentPageId, ChildPageId)` | Idempotency: the same edge cannot be inserted twice |
-| `IX_Pages_JobId` INCLUDE (NormalizedUrl, Depth, DomainLinkRatio, DiscoveredFromPageId) | Covering index: builds the tree for one job without touching the table |
+| `IX_Pages_JobId` INCLUDE (NormalizedUrl, Depth, DomainLinkRatio, DiscoveredFromPageId, IsInternal, IsCrawled, HttpStatus, Error) | Covering index: builds the tree for one job without touching the table |
 | `UX_OutboxMessages_MessageId` UNIQUE | No duplicate message rows |
 | `IX_OutboxMessages_SentAt` (filtered: `SentAt IS NULL`) | The publisher finds unsent messages fast |
 
@@ -301,7 +302,7 @@ Every table has `CreatedAt` and `UpdatedAt` (UTC, `datetime2`). They are set aut
 
 ## 6c. Observability: tracking any job, message or failure
 
-**Correlation:** every log line, metric and message carries the `jobId`.
+**Correlation:** every log line, metric and message carries the `jobId`. The `jobId` is also the correlation id (one job = one business flow); `messageId` identifies a single Kafka delivery.
 | Where | How |
 |---|---|
 | API request | `jobId` and `traceId` added to the log scope; returned in error responses |
@@ -332,7 +333,7 @@ Every table has `CreatedAt` and `UpdatedAt` (UTC, `datetime2`). They are set aut
 | `crawler_dlq_messages_total` | Counter | reason |
 | `crawler_outbox_pending` | Gauge | – |
 
-**Per-job statistics** in `GET /api/jobs/{id}`: pagesCrawled, pagesFailed, durationMs, averageRatio, limitReached.
+**Per-job statistics** in `GET /api/jobs/{id}`: pagesCrawled, pagesFailed, durationMs, averageRatio, limitReached. `AverageRatio` is computed once when the job finishes and stored on the job, so polling every 2s reads one row and never aggregates the Pages table.
 
 **Health:** `/health` checks SQL Server and Kafka (not only "process is up").
 
@@ -370,9 +371,13 @@ Unexpected exceptions → 500 with a generic message (no stack trace to the clie
 | HTTP retries | 3 | `Crawler__HttpRetryCount` |
 | Max page size | 2 MB | `Crawler__MaxPageSizeBytes` |
 | Message processing attempts before DLQ | 3 | `Kafka__MaxProcessingAttempts` |
+| Kafka data | persisted in a Docker volume, like SQL Server, so `docker compose down` doesn't lose unconsumed messages | – |
 | Kafka bootstrap servers | `kafka:29092` inside Docker, `localhost:9092` from the host | `Kafka__BootstrapServers` |
 | Topics | crawl-jobs / crawl-jobs-dlq | `Kafka__Topic`, `Kafka__DlqTopic` |
 | Outbox poll interval | 1s | `Outbox__PollIntervalSeconds` |
+| Outbox batch size | 50 | `Outbox__BatchSize` |
+| Kafka request timeout | 5s | `Kafka__RequestTimeoutSeconds` |
+| History default / max page size | 20 / 100 | `History__DefaultPageSize`, `History__MaxPageSize` |
 | SQL connection string | – | `ConnectionStrings__Crawler` |
 | SQL password | local dev default in compose: `${MSSQL_SA_PASSWORD:-<dev default>}` | `MSSQL_SA_PASSWORD` (from `.env` or a CI secret in real environments) |
 
@@ -415,7 +420,7 @@ Status: documented; implemented only if time allows (see README "What I would do
 
 **API tests (if time):** POST validation returns 400 ProblemDetails; unknown job returns 404.
 
-**CI (cheap, do it):** GitHub Actions workflow: `dotnet build` + `dotnet test` on every push.
+**CI:** `.github/workflows/ci.yml` runs on every push to main and on pull requests: restore, build and test (.NET SDK from global.json), plus `docker compose build` to prove the images build.
 
 ## 7a. API
 

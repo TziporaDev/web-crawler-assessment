@@ -24,6 +24,8 @@ public static class DatabaseExtensions
             .AddInterceptors(provider.GetRequiredService<AuditInterceptor>()));
 
         services.AddScoped<IJobRepository, JobRepository>();
+        services.AddScoped<IPageRepository, PageRepository>();
+        services.AddScoped<IOutboxRepository, OutboxRepository>();
         services.AddHealthChecks().AddDbContextCheck<CrawlerDbContext>("sqlserver");
         return services;
     }

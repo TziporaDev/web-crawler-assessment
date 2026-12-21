@@ -8,5 +8,12 @@ public class KafkaOptions
     public const string Section = "Kafka";
 
     [Required]
+    public string BootstrapServers { get; set; } = "localhost:9092";
+
+    [Required]
     public string Topic { get; set; } = "crawl-jobs";
+
+    /// <summary>How long to wait for Kafka when publishing or checking its health.</summary>
+    [Range(1, 300)]
+    public int RequestTimeoutSeconds { get; set; } = 5;
 }

@@ -19,8 +19,10 @@ public class JobServiceTests
 
     public JobServiceTests() => _service = new JobService(
         new JobRepository(_db),
+        new PageRepository(_db),
         Microsoft.Extensions.Options.Options.Create(new CrawlerOptions()),
         Microsoft.Extensions.Options.Options.Create(new KafkaOptions { Topic = "test-topic" }),
+        Microsoft.Extensions.Options.Options.Create(new HistoryOptions()),
         TimeProvider.System,
         NullLogger<JobService>.Instance);
 
@@ -95,4 +97,56 @@ public class JobServiceTests
     [Fact]
     public Task Get_of_an_unknown_job_throws() =>
         Assert.ThrowsAsync<JobNotFoundException>(() => _service.GetAsync(Guid.NewGuid(), CancellationToken.None));
+
+    [Fact]
+    public async Task Tree_of_a_pending_job_is_only_the_start_url()
+    {
+        var tree = await _service.GetTreeAsync(await Create(), CancellationToken.None);
+
+        Assert.Equal("https://Example.com/docs/", tree.Url);
+        Assert.False(tree.IsCrawled);
+        Assert.Empty(tree.OutgoingLinks);
+        Assert.Empty(tree.Children);
+    }
+
+    [Fact]
+    public Task Tree_of_an_unknown_job_throws() =>
+        Assert.ThrowsAsync<JobNotFoundException>(() => _service.GetTreeAsync(Guid.NewGuid(), CancellationToken.None));
+
+    [Fact]
+    public async Task History_is_paged_with_the_most_recent_first()
+    {
+        for (var minute = 1; minute <= 5; minute++)
+        {
+            _db.Add(new Job
+            {
+                Url = $"https://a.com/{minute}", StartHost = "a.com",
+                CreatedAt = new DateTime(2026, 1, 1, 10, minute, 0, DateTimeKind.Utc)
+            });
+        }
+        await _db.SaveChangesAsync();
+
+        var first = await _service.GetHistoryAsync(1, 2, CancellationToken.None);
+        var last = await _service.GetHistoryAsync(3, 2, CancellationToken.None);
+        var afterTheEnd = await _service.GetHistoryAsync(4, 2, CancellationToken.None);
+
+        Assert.Equal(["https://a.com/5", "https://a.com/4"], first.Items.Select(job => job.Url));
+        Assert.Equal((1, 2, 5), (first.Page, first.PageSize, first.Total));
+        Assert.Equal(["https://a.com/1"], last.Items.Select(job => job.Url));
+        Assert.Empty(afterTheEnd.Items);
+    }
+
+    [Fact]
+    public async Task History_uses_the_default_page_size() =>
+        Assert.Equal(20, (await _service.GetHistoryAsync(1, null, CancellationToken.None)).PageSize);
+
+    [Theory]
+    [InlineData(0, 20)]
+    [InlineData(-1, 20)]
+    [InlineData(int.MaxValue, 100)]
+    [InlineData(1, 0)]
+    [InlineData(1, 101)]
+    public Task History_rejects_bad_paging(int page, int pageSize) =>
+        Assert.ThrowsAsync<InvalidCrawlRequestException>(
+            () => _service.GetHistoryAsync(page, pageSize, CancellationToken.None));
 }

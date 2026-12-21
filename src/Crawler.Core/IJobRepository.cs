@@ -9,6 +9,11 @@ public interface IJobRepository
 
     Task<Job?> FindAsync(Guid jobId, CancellationToken cancellationToken);
 
+    /// <summary>Most recent first.</summary>
+    Task<List<Job>> GetHistoryAsync(int skip, int take, CancellationToken cancellationToken);
+
+    Task<int> CountAsync(CancellationToken cancellationToken);
+
     /// <summary>Average Domain Link Ratio of the crawled pages, or null when there are none.</summary>
     Task<decimal?> GetAverageRatioAsync(Guid jobId, CancellationToken cancellationToken);
 }

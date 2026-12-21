@@ -19,3 +19,25 @@ public record JobResponse(
     long? DurationMs,
     decimal? AverageRatio,
     string? FailureReason);
+
+public record JobSummary(
+    Guid JobId,
+    string Url,
+    JobStatus Status,
+    DateTime CreatedAt,
+    DateTime? StartedAt,
+    DateTime? CompletedAt,
+    int PagesCrawled);
+
+public record PagedResponse<T>(IReadOnlyList<T> Items, int Page, int PageSize, int Total);
+
+/// <summary>A page in the tree. Ratio is null for a page that was not crawled.</summary>
+public record TreeNode(
+    string Url,
+    decimal? Ratio,
+    bool IsInternal,
+    bool IsCrawled,
+    int? HttpStatus,
+    string? Error,
+    IReadOnlyList<string> OutgoingLinks,
+    List<TreeNode> Children);

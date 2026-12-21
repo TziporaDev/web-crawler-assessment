@@ -6,12 +6,6 @@ namespace Crawler.Tests;
 
 public class PersistenceTests
 {
-    private class TestClock : TimeProvider
-    {
-        public DateTimeOffset Now { get; set; } = new(2026, 1, 1, 10, 0, 0, TimeSpan.Zero);
-        public override DateTimeOffset GetUtcNow() => Now;
-    }
-
     private readonly TestClock _clock = new();
 
     // In memory: enough for the interceptor. SQL rules (unique, cascade) need a real SQL Server.
