@@ -133,17 +133,18 @@ erDiagram
     JOBS ||--o{ EDGES : contains
     PAGES ||--o{ EDGES : "parent of"
     PAGES ||--o{ EDGES : "child of"
+    PAGES ||--o{ PAGES : "discovered (tree)"
 
     JOBS {
-        uniqueidentifier Id PK
-        nvarchar Url
+        uniqueidentifier Id PK "sequential GUID"
+        nvarchar(2048) Url
         nvarchar StartHost
         int MaxDepth
         nvarchar Status
         datetime2 CreatedAt
         datetime2 StartedAt
         datetime2 CompletedAt
-        nvarchar FailureReason
+        nvarchar(1000) FailureReason
         int PagesCrawled
         int PagesFailed
         int Attempts
@@ -156,9 +157,9 @@ erDiagram
     PAGES {
         bigint Id PK
         uniqueidentifier JobId FK
-        nvarchar NormalizedUrl
+        nvarchar(2048) NormalizedUrl
         binary UrlHash
-        bigint DiscoveredFromPageId
+        bigint DiscoveredFromPageId FK "Pages.Id, null for the start page"
         int Depth
         bit IsInternal
         bit IsCrawled
@@ -166,7 +167,7 @@ erDiagram
         int OutgoingLinks
         int InternalLinks
         decimal DomainLinkRatio
-        nvarchar Error
+        nvarchar(1000) Error
         int FetchDurationMs
         datetime2 CreatedAt
         datetime2 UpdatedAt
@@ -193,10 +194,28 @@ erDiagram
     }
 ```
 
+**Keys and column sizes**
+| | Decision | Why |
+|---|---|---|
+| `Jobs.Id` | `uniqueidentifier`, a **sequential GUID** (`SequentialGuid.Next()`, in the order SQL Server sorts GUIDs) | It is the clustered key. Random GUIDs insert into random places of the index (page splits, fragmentation); sequential GUIDs always append. The id is created in the API, because the outbox message needs it before the job is saved |
+| `Pages.Id` | `bigint identity` | Grows by itself. The clustered index is `(JobId, Id)`, the primary key is a nonclustered index on `Id` |
+| `Jobs.Url`, `Pages.NormalizedUrl` | `nvarchar(2048)` = `MaxUrlLength` | The setting can't be higher than the column (validated on startup). The API checks the raw **and** the normalized length (percent-encoding makes non-ASCII URLs longer). The worker does not store a link that is longer (it still counts in the ratio) |
+| `Jobs.FailureReason`, `Pages.Error` | `nvarchar(1000)` | Text for people. It is cut to 1000 characters (ending with `...`) before it is saved, so a long exception message can't make a save fail |
+| `Jobs.StartHost`, `LeaseOwner`, `Status` | `nvarchar(255)`, `(200)`, `(20)` | Host names are at most 253 characters |
+
+**Foreign keys and delete behavior**
+| Foreign key | On delete | Why |
+|---|---|---|
+| `Pages.JobId`, `Edges.JobId`, `OutboxMessages.JobId` → `Jobs.Id` | **CASCADE** | Deleting a job deletes all its rows in one statement (used by the retention job, 6f) |
+| `Edges.ParentPageId`, `Edges.ChildPageId` → `Pages.Id` | **NO ACTION** | See below |
+| `Pages.DiscoveredFromPageId` → `Pages.Id` | **NO ACTION** | The tree can't point to a page that does not exist. See below |
+
+Why every key to `Pages` is NO ACTION: SQL Server allows only **one cascade path** from a table to another table. `Jobs → Edges` and `Jobs → Pages → Edges` would be two paths, and a cascading key from `Pages` to itself is a cycle; SQL Server rejects both when the migration runs ("may cause cycles or multiple cascade paths"). The cascade comes from `Jobs` only. It is safe: the cascade from `Jobs` removes the pages and the edges in one statement, and NO ACTION is checked at the end of the statement, when nothing points to a deleted row any more. Deleting a single page by hand is blocked (error 547) while an edge or another page still points to it. Checked on SQL Server: deleting a job with 3,964 pages and 9,193 edges takes about 0.3 s.
+
 **Indexes (performance)**
 | Index | Why |
 |---|---|
-| `IX_Edges_ParentPageId`, `IX_Edges_ChildPageId`, `IX_OutboxMessages_JobId` | Foreign-key indexes (added by EF Core): fast cascade deletes and joins |
+| `IX_Edges_ParentPageId`, `IX_Edges_ChildPageId`, `IX_Pages_DiscoveredFromPageId`, `IX_OutboxMessages_JobId` | Foreign-key indexes (added by EF Core): fast cascade deletes and joins |
 | `IX_Jobs_CompletedAt` | Retention cleanup finds expired jobs |
 | `IX_Jobs_Status_LeaseUntil (Status, LeaseUntil)` | Finds jobs whose worker died (lease expired) |
 | `IX_Jobs_CreatedAt (CreatedAt DESC)` | History: most recent first + paging (`OFFSET/FETCH`) |
@@ -214,7 +233,8 @@ Checked against our queries:
 | History: `ORDER BY CreatedAt DESC` (no filter) | `(CreatedAt DESC)` | yes – only a sort column |
 | History per user (future): `WHERE UserId = @u ORDER BY CreatedAt DESC` | `(UserId, CreatedAt DESC)` | yes – equality, then sort |
 | Is this URL already in the job? `WHERE JobId = @j AND UrlHash = @h` | `(JobId, UrlHash)` UNIQUE | yes – two equalities |
-| Tree: `WHERE JobId = @j` | `(JobId) INCLUDE (...)` | yes |
+| Tree: `WHERE JobId = @j` | clustered `(JobId, Id)` | yes – one contiguous range |
+| The pages that one page links to: `WHERE JobId = @j AND UrlHash IN (...)` | `(JobId, UrlHash)` UNIQUE | yes – equality, then a seek per hash (checked in the query plan). The worker never reads all pages of a job to save one page |
 | Outbox: `WHERE SentAt IS NULL ORDER BY CreatedAt` | filtered `(CreatedAt) WHERE SentAt IS NULL` | yes – filter in the index, sort column |
 | Stuck jobs: `WHERE Status = 'Running' AND LeaseUntil < @now` | `(Status, LeaseUntil)` | yes – equality, then range |
 | Retention: `WHERE CompletedAt < @cutoff` | `(CompletedAt)` | yes – only a range |
@@ -281,9 +301,9 @@ WHERE Id = @jobId
 - Lease length 30s; the owner renews it every 10s (heartbeat). A dead worker is detected within 30s.
 
 **2. Every write is safe to repeat (no crash on duplicate rows):**
-- Pages: `INSERT ... WHERE NOT EXISTS` on `(JobId, UrlHash)`; if two inserts race, the unique-key violation (SQL errors 2601 / 2627) is caught and treated as "already saved", not as a failure.
-- Edges: same pattern on the primary key.
-- Raw SQL statements (lease UPDATE, `INSERT ... WHERE NOT EXISTS`) bypass the EF audit interceptor, so they set `CreatedAt` / `UpdatedAt` themselves.
+- Pages: the worker first reads the ids of the pages that this page links to (`WHERE JobId = @j AND UrlHash IN (...)`), then inserts only the missing pages and edges, all in one `SaveChanges`. If two workers race, the unique-key violation (SQL errors 2601 / 2627) is caught and the save runs again (the lookup now finds the rows), not treated as a failure.
+- Edges: the same lookup and the primary key `(JobId, ParentPageId, ChildPageId)`.
+- Raw SQL and `ExecuteUpdate` statements (lease UPDATE, progress, finish) bypass the EF audit interceptor, so they set `UpdatedAt` themselves.
 - Counters (`PagesCrawled`) are recalculated from the Pages table at the end, not only incremented, so a retry can't double-count.
 
 **3. Resume instead of restart:** pages already in the table with `IsCrawled = 1` are not fetched again; the BFS frontier is rebuilt from the table.
@@ -388,7 +408,7 @@ Unexpected exceptions → 500 with a generic message (no stack trace to the clie
 | Delay before the first HTTP retry (doubles each time: 1s, 2s, 4s) | 1000 ms | `Crawler__HttpRetryBaseDelayMs` |
 | Max redirects followed for one page | 5 | `Crawler__MaxRedirects` |
 | User agent sent to the crawled sites | `WebCrawler/1.0` | `Crawler__UserAgent` |
-| Max URL length (validation) | 2048 | `Crawler__MaxUrlLength` |
+| Max URL length (validation; at most 2048, the size of the database column) | 2048 | `Crawler__MaxUrlLength` |
 | Job time limit | 10 min | `Crawler__JobTimeoutMinutes` |
 | Job lease length / renew interval (5b) | 30s / 10s | `Crawler__LeaseSeconds`, `Crawler__LeaseRenewSeconds` |
 | Message processing attempts before DLQ | 3 | `Kafka__MaxProcessingAttempts` |
@@ -423,7 +443,7 @@ Principles: the same Docker image runs in every environment; only configuration 
 ## 6f. Data retention
 Pages and Edges grow fast: a job crawls up to 200 pages, but every discovered link (including external ones) becomes a Pages row, so one job can have thousands of rows. Old data is deleted:
 - A `RetentionCleanupService` (BackgroundService) runs once a day and deletes jobs completed more than `Retention__Days` days ago (default 30).
-- Foreign keys from Jobs use `ON DELETE CASCADE` (Jobs → Pages, Jobs → Edges, Jobs → OutboxMessages). Pages → Edges uses `NO ACTION`, because SQL Server rejects two cascade paths to the same table.
+- Foreign keys from Jobs use `ON DELETE CASCADE` (Jobs → Pages, Jobs → Edges, Jobs → OutboxMessages). Pages → Edges and Pages → Pages use `NO ACTION`, because SQL Server rejects two cascade paths to the same table (see section 3).
 - Deletes run in batches of 1,000 to avoid long locks.
 - Index `IX_Jobs_CompletedAt` finds expired jobs fast.
 

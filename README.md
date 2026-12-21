@@ -82,7 +82,14 @@ React UI ──REST──▶ Crawl API ──(one transaction: Job + Outbox)─�
 
 ## Data model and SQL performance
 
-Tables: `Jobs`, `Pages`, `Edges`, `OutboxMessages`. Every table has `CreatedAt` / `UpdatedAt`, set by one EF Core interceptor.
+Tables: `Jobs`, `Pages`, `Edges`, `OutboxMessages`. Every table has `CreatedAt` / `UpdatedAt`, set by one EF Core interceptor (statements that bypass it, like `ExecuteUpdate`, set `UpdatedAt` themselves).
+
+| Choice | Why |
+|---|---|
+| `Jobs.Id` is a **sequential GUID** | It is the clustered key. Random GUIDs cause page splits and a fragmented table; sequential ones always append at the end |
+| `Jobs.Url`, `Pages.NormalizedUrl` are `nvarchar(2048)`; `FailureReason`, `Error` are `nvarchar(1000)` | Not `nvarchar(max)`: the limit is explicit and a value can not grow without bound. The code respects it: messages are cut, the API checks the normalized URL length, and the worker does not store a link that is too long (it still counts in the ratio) |
+| `Pages.DiscoveredFromPageId` has a foreign key to `Pages.Id` | The tree can't point to a page that does not exist |
+| Only the keys to `Jobs` **cascade**; every key to `Pages` is `NO ACTION` | SQL Server allows one cascade path per table. Deleting a job removes its pages and edges in one statement (about 0.3 s for 3,964 pages and 9,193 edges). Deleting one page that is still referenced is blocked. See the comment in `CrawlerDbContext` |
 
 | Index | Query it serves |
 |---|---|
@@ -90,6 +97,8 @@ Tables: `Jobs`, `Pages`, `Edges`, `OutboxMessages`. Every table has `CreatedAt` 
 | `Jobs (Status, LeaseUntil)` | Finding jobs whose worker died |
 | `UNIQUE Pages (JobId, UrlHash)` | De-duplication and idempotency. SHA-256 hash, because SQL Server index keys are limited to 1,700 bytes and URLs can be longer |
 | Pages clustered on `(JobId, Id)` | The tree query reads one contiguous range per job |
+| `UrlHash IN (...)` lookup on `(JobId, UrlHash)` | Saving a page reads only the pages that it links to (an index seek per link), never all the pages of the job |
+| `IX_Pages_DiscoveredFromPageId`, `IX_Edges_ParentPageId`, `IX_Edges_ChildPageId` | Foreign-key indexes: cascade deletes and joins do not scan the table |
 | `PK Edges (JobId, ParentPageId, ChildPageId)` | Idempotent edges |
 | `OutboxMessages (CreatedAt) WHERE SentAt IS NULL` | Filtered index: the publisher finds unsent messages fast |
 
@@ -179,6 +188,7 @@ The offset is committed only after the job is finished or the DLQ write succeeds
 - One worker processes one job at a time; a very large site is limited by the page limit and the job time limit.
 - If a worker dies, another worker takes over only after the 30 second job lease expires (I killed the owning worker in the middle of a crawl: the job was claimed again after 30 seconds, resumed from the saved pages, and had no duplicate rows).
 - Only static HTML is read. Links that JavaScript adds to the page are not found.
+- A link longer than 2048 characters is counted in the ratio but not stored as a page (it does not fit the column).
 - Every discovered link, including external ones, becomes a `Pages` row. A depth-1 crawl of `www.iana.org` (20 pages visited) stored 1,848 rows, because one page links to 1,623 URLs. The tree endpoint returns the whole tree in one response (about 1 MB for a 200-page crawl of that site); the UI renders only the branches that are open.
 - URLs that differ only in the query string are different pages, so a calendar or a filter can use up the page limit. The limit counts failed pages too.
 - A page that redirects to a page that was already crawled is saved with an explanation and counted in `pagesFailed`, although it is not really an error.
