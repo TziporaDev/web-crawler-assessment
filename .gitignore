@@ -1,0 +1,25 @@
+# .NET
+bin/
+obj/
+TestResults/
+*.user
+
+# Node
+node_modules/
+dist/
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+.DS_Store
+
+# Local settings
+.env
+*.log
+
+*.pdf
+README-NOTES.md
+
+*.pdf
+README-NOTES.md
