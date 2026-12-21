@@ -54,6 +54,13 @@ namespace Crawler.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int>("Attempts")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("AverageRatio")
+                        .HasPrecision(5, 4)
+                        .HasColumnType("decimal(5,4)");
+
                     b.Property<DateTime?>("CompletedAt")
                         .HasColumnType("datetime2");
 
@@ -69,6 +76,9 @@ namespace Crawler.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime?>("LeaseUntil")
                         .HasColumnType("datetime2");
+
+                    b.Property<bool>("LimitReached")
+                        .HasColumnType("bit");
 
                     b.Property<int>("MaxDepth")
                         .HasColumnType("int");
@@ -222,9 +232,13 @@ namespace Crawler.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("JobId");
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
 
-                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("JobId"), new[] { "NormalizedUrl", "Depth", "DomainLinkRatio", "DiscoveredFromPageId" });
+                    b.HasIndex("JobId", "Id")
+                        .IsUnique()
+                        .HasDatabaseName("CX_Pages_JobId_Id");
+
+                    SqlServerIndexBuilderExtensions.IsClustered(b.HasIndex("JobId", "Id"));
 
                     b.HasIndex("JobId", "UrlHash")
                         .IsUnique()
@@ -235,7 +249,7 @@ namespace Crawler.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("Crawler.Core.Entities.Edge", b =>
                 {
-                    b.HasOne("Crawler.Core.Entities.Page", null)
+                    b.HasOne("Crawler.Core.Entities.Page", "ChildPage")
                         .WithMany()
                         .HasForeignKey("ChildPageId")
                         .OnDelete(DeleteBehavior.NoAction)
@@ -252,6 +266,8 @@ namespace Crawler.Infrastructure.Persistence.Migrations
                         .HasForeignKey("ParentPageId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
+
+                    b.Navigation("ChildPage");
                 });
 
             modelBuilder.Entity("Crawler.Core.Entities.OutboxMessage", b =>

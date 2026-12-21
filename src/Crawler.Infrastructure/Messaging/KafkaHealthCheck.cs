@@ -21,7 +21,7 @@ public class KafkaHealthCheck(IProducer<string, string> producer, IOptions<Kafka
         }
         catch (KafkaException exception)
         {
-            return HealthCheckResult.Unhealthy("Kafka does not answer.", exception);
+            return new HealthCheckResult(context.Registration.FailureStatus, "Kafka does not answer.", exception);
         }
     }
 }

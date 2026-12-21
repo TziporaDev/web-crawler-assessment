@@ -36,8 +36,14 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # The worker creates the topics, with the right number of partitions
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # On a volume: without it, "docker compose down" loses messages that the outbox already marked as sent
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
     ports:
       - "9092:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
       interval: 10s
@@ -46,6 +52,7 @@ services:
       start_period: 15s
 
   api:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: src/Crawler.Api/Dockerfile
@@ -55,10 +62,10 @@ services:
     ports:
       - "8080:8080"
     healthcheck:
-      # The image has no curl, so bash sends the HTTP request. Healthy = migrations are applied.
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q Healthy <&3"]
+      # The image has no curl, so bash sends the HTTP request. 200 = migrations are applied.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
       interval: 5s
-      timeout: 5s
+      timeout: 10s
       retries: 12
       start_period: 10s
     depends_on: &app-dependencies
@@ -68,16 +75,18 @@ services:
         condition: service_healthy
 
   worker:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: src/Crawler.Worker/Dockerfile
     environment: *app-environment
     ports:
-      - "8081:8080"
+      - "8080" # a free host port, so `--scale worker=2` works; see `docker compose ps`
     depends_on:
       <<: *app-dependencies
       api: # it applies the database migrations
         condition: service_healthy
 
 volumes:
+  kafka-data:
   sqlserver-data:

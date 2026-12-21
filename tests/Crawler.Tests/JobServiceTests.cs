@@ -18,7 +18,7 @@ public class JobServiceTests
     private readonly JobService _service;
 
     public JobServiceTests() => _service = new JobService(
-        new JobRepository(_db),
+        new JobRepository(_db, TimeProvider.System),
         new PageRepository(_db),
         Microsoft.Extensions.Options.Options.Create(new CrawlerOptions()),
         Microsoft.Extensions.Options.Options.Create(new KafkaOptions { Topic = "test-topic" }),
@@ -71,17 +71,14 @@ public class JobServiceTests
         var job = new Job
         {
             Id = Guid.NewGuid(), Url = "https://a.com", StartHost = "a.com", Status = JobStatus.Completed,
-            StartedAt = start, CompletedAt = start.AddSeconds(3), PagesCrawled = 2
+            StartedAt = start, CompletedAt = start.AddSeconds(3), PagesCrawled = 2, AverageRatio = 0.75m, LimitReached = true
         };
-        _db.AddRange(job,
-            new Page { JobId = job.Id, NormalizedUrl = "https://a.com/", IsCrawled = true, DomainLinkRatio = 1m },
-            new Page { JobId = job.Id, NormalizedUrl = "https://a.com/b", IsCrawled = true, DomainLinkRatio = 0.5m },
-            new Page { JobId = job.Id, NormalizedUrl = "https://b.com/" });
+        _db.Add(job);
         await _db.SaveChangesAsync();
 
         var response = await _service.GetAsync(job.Id, CancellationToken.None);
 
-        Assert.Equal((3000L, 0.75m), (response.DurationMs, response.AverageRatio));
+        Assert.Equal((3000L, 0.75m, true), (response.DurationMs, response.AverageRatio, response.LimitReached));
     }
 
     [Fact]

@@ -18,6 +18,7 @@ public record JobResponse(
     int PagesFailed,
     long? DurationMs,
     decimal? AverageRatio,
+    bool LimitReached,
     string? FailureReason);
 
 public record JobSummary(

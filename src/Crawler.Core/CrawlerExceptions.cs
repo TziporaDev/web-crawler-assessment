@@ -23,7 +23,7 @@ public class TransientFetchException(string message, int? statusCode = null, Exc
     public int? StatusCode { get; } = statusCode;
 }
 
-/// <summary>404, 403 or not HTML. Worker: save the page with an error and continue.</summary>
+/// <summary>404, 403 or a blocked address. Worker: save the page with an error and continue.</summary>
 public class PermanentFetchException(string message, int? statusCode = null)
     : CrawlerException(message)
 {
@@ -33,3 +33,7 @@ public class PermanentFetchException(string message, int? statusCode = null)
 /// <summary>The message can't be parsed or is invalid. Worker: straight to the DLQ.</summary>
 public class PoisonMessageException(string message, Exception? innerException = null)
     : CrawlerException(message, innerException);
+
+/// <summary>The page exists, but it is not HTML (for example a PDF), so it has no links.</summary>
+public class NotHtmlException(string? contentType, int statusCode)
+    : PermanentFetchException($"is not HTML ({contentType ?? "no content type"})", statusCode);

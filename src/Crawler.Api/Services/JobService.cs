@@ -39,12 +39,12 @@ public class JobService(
     public async Task<JobResponse> GetAsync(Guid jobId, CancellationToken cancellationToken)
     {
         var job = await jobs.FindAsync(jobId, cancellationToken) ?? throw new JobNotFoundException(jobId);
-        var averageRatio = await jobs.GetAverageRatioAsync(jobId, cancellationToken);
         var duration = job.CompletedAt - job.StartedAt; // null until the job is finished
 
         return new JobResponse(
             job.Id, job.Url, job.MaxDepth, job.Status, job.CreatedAt, job.StartedAt, job.CompletedAt,
-            job.PagesCrawled, job.PagesFailed, (long?)duration?.TotalMilliseconds, averageRatio, job.FailureReason);
+            job.PagesCrawled, job.PagesFailed, (long?)duration?.TotalMilliseconds, job.AverageRatio,
+            job.LimitReached, job.FailureReason);
     }
 
     public async Task<TreeNode> GetTreeAsync(Guid jobId, CancellationToken cancellationToken)
@@ -87,7 +87,8 @@ public class JobService(
     private OutboxMessage CreateMessage(Job job)
     {
         var message = new CrawlJobRequested(
-            Guid.NewGuid(), job.Id, job.Url, job.MaxDepth, clock.GetUtcNow().UtcDateTime);
+            Guid.NewGuid(), job.Id, job.Url, job.MaxDepth, clock.GetUtcNow().UtcDateTime,
+            CrawlJobRequested.CurrentVersion);
 
         return new OutboxMessage
         {

@@ -6,7 +6,7 @@ namespace Crawler.Core.Entities;
 /// <summary>A URL found in a job. External pages are stored too, but never crawled.</summary>
 public class Page : AuditableEntity
 {
-    private readonly string _normalizedUrl = "";
+    private string _normalizedUrl = "";
 
     public long Id { get; set; }
     public Guid JobId { get; set; }
@@ -15,7 +15,7 @@ public class Page : AuditableEntity
     public required string NormalizedUrl
     {
         get => _normalizedUrl;
-        init
+        set
         {
             _normalizedUrl = value;
             UrlHash = HashUrl(value);

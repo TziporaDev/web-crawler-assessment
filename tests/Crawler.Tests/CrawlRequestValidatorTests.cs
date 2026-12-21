@@ -64,4 +64,13 @@ public class CrawlRequestValidatorTests
     [InlineData("http://localhost.example.com")]
     [InlineData("http://[2001:4860:4860::8888]")]
     public void Accepts_public_addresses(string url) => Validate(url);
+
+    [Fact]
+    public void Rejects_a_url_longer_than_the_limit()
+    {
+        var longest = "https://example.com/".PadRight(2048, 'a');
+
+        Validate(longest);
+        Assert.Throws<InvalidCrawlRequestException>(() => Validate(longest + "a"));
+    }
 }

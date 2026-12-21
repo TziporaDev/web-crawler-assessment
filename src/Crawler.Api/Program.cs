@@ -4,19 +4,16 @@ using Crawler.Api.Errors;
 using Crawler.Api.Services;
 using Crawler.Core;
 using Crawler.Core.Options;
+using Crawler.Infrastructure;
 using Crawler.Infrastructure.Messaging;
 using Crawler.Infrastructure.Persistence;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using OpenTelemetry.Metrics;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Bad settings stop the application at startup.
-builder.Services.AddOptions<CrawlerOptions>()
-    .BindConfiguration(CrawlerOptions.Section)
-    .ValidateDataAnnotations()
-    .Validate(options => options.DefaultMaxDepth <= options.MaxAllowedDepth,
-        "Crawler:DefaultMaxDepth must not be greater than Crawler:MaxAllowedDepth.")
-    .ValidateOnStart();
+builder.Services.AddCrawlerOptions();
 builder.Services.AddOptions<HistoryOptions>()
     .BindConfiguration(HistoryOptions.Section)
     .ValidateDataAnnotations()
@@ -29,7 +26,7 @@ builder.Services.AddOptions<OutboxOptions>()
     .ValidateOnStart();
 
 builder.Services.AddCrawlerDatabase(builder.Configuration);
-builder.Services.AddCrawlerKafka();
+builder.Services.AddCrawlerKafka(statusWhenDown: HealthStatus.Degraded);
 builder.Services.AddScoped<JobService>();
 builder.Services.AddHostedService<OutboxPublisher>();
 builder.Services.AddErrorHandling();

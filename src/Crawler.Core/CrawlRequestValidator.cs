@@ -13,6 +13,11 @@ public static class CrawlRequestValidator
             throw new InvalidCrawlRequestException("url is required.");
         }
 
+        if (url.Trim().Length > options.MaxUrlLength)
+        {
+            throw new InvalidCrawlRequestException($"url must not be longer than {options.MaxUrlLength} characters.");
+        }
+
         var parsedUrl = UrlNormalizer.Normalize(url)
             ?? throw new InvalidCrawlRequestException("url must be an absolute http or https URL.");
 

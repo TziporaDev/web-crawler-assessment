@@ -22,6 +22,7 @@ public class CrawlerDbContext(DbContextOptions<CrawlerDbContext> options) : DbCo
             job.Property(j => j.StartHost).HasMaxLength(255);
             job.Property(j => j.Status).HasConversion<string>().HasMaxLength(20);
             job.Property(j => j.LeaseOwner).HasMaxLength(200);
+            job.Property(j => j.AverageRatio).HasPrecision(5, 4);
 
             job.HasIndex(j => j.CreatedAt).IsDescending();
             job.HasIndex(j => j.CompletedAt);
@@ -30,12 +31,14 @@ public class CrawlerDbContext(DbContextOptions<CrawlerDbContext> options) : DbCo
 
         model.Entity<Page>(page =>
         {
+            // All pages of one job are stored together, so the tree query reads one range of the table.
+            page.HasKey(p => p.Id).IsClustered(false);
+            page.HasIndex(p => new { p.JobId, p.Id }).IsUnique().IsClustered().HasDatabaseName("CX_Pages_JobId_Id");
+
             page.Property(p => p.UrlHash).HasColumnType("binary(32)");
             page.Property(p => p.DomainLinkRatio).HasPrecision(5, 4); // 0.0000 - 1.0000
 
             page.HasIndex(p => new { p.JobId, p.UrlHash }).IsUnique().HasDatabaseName("UX_Pages_JobId_UrlHash");
-            page.HasIndex(p => p.JobId)
-                .IncludeProperties(p => new { p.NormalizedUrl, p.Depth, p.DomainLinkRatio, p.DiscoveredFromPageId });
 
             page.HasOne<Job>().WithMany().HasForeignKey(p => p.JobId).OnDelete(DeleteBehavior.Cascade);
         });
@@ -47,7 +50,7 @@ public class CrawlerDbContext(DbContextOptions<CrawlerDbContext> options) : DbCo
             edge.HasOne<Job>().WithMany().HasForeignKey(e => e.JobId).OnDelete(DeleteBehavior.Cascade);
             // SQL Server rejects two cascade paths to one table, so only Jobs cascades.
             edge.HasOne<Page>().WithMany().HasForeignKey(e => e.ParentPageId).OnDelete(DeleteBehavior.NoAction);
-            edge.HasOne<Page>().WithMany().HasForeignKey(e => e.ChildPageId).OnDelete(DeleteBehavior.NoAction);
+            edge.HasOne(e => e.ChildPage).WithMany().HasForeignKey(e => e.ChildPageId).OnDelete(DeleteBehavior.NoAction);
         });
 
         model.Entity<OutboxMessage>(message =>
