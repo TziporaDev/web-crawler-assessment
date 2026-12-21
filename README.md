@@ -279,7 +279,7 @@ The offset is committed only after the job is finished or the DLQ write succeeds
 
 ## How I used AI
 
-I used **Claude Code** for the implementation, as the assignment suggests. I wrote the design (`docs/DESIGN.md`) and the working rules (`CLAUDE.md`) first, then had Claude implement **one small step at a time**. After each step I read the code, ran the tests and checked it live in Docker, and I corrected the design when the review found problems. I also ran a separate review session against the assignment and the rubric, which found real issues (for example, a lease edge case that could lose a message) that I then fixed.
+I used **Claude Code** for the implementation, as the assignment suggests. I wrote the design (`docs/DESIGN.md`) and the working rules (`CLAUDE.md`) first, then had Claude implement **one small step at a time**. After each step I reviewed the change and its summary, ran the tests and checked it live in Docker, and I corrected the design when the review found problems. I also ran a separate review session against the assignment and the rubric, which found real issues (for example, a lease edge case that could lose a message) that I then fixed.
 
 ## Time spent
 
