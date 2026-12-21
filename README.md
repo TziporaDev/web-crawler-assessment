@@ -1,52 +1,193 @@
 # Web Crawler – Senior Software Engineer Assessment
 
-A job-based web crawler: submit a URL, the crawl runs asynchronously through Kafka, results are stored in SQL Server and shown in a React UI.
+A job-based web crawler. You submit a URL, the crawl runs asynchronously through Kafka, results are stored in SQL Server, and a React UI shows the progress, the page tree and the Domain Link Ratio of every page.
 
-## Design in short
-- **Two services:** `Crawler.Api` (creates jobs, serves status / tree / history) and `Crawler.Worker` (Kafka consumer that crawls, parses links and computes the Domain Link Ratio).
-- **Layers:** `Crawler.Core` (domain, no I/O) · `Crawler.Infrastructure` (EF Core, Kafka) · `Api` / `Worker` (hosts).
-- **Data model:** `Jobs` · `Pages` (unique `JobId + UrlHash`) · `Edges` (parent → child, primary key `JobId + ParentPageId + ChildPageId`).
-- **Messaging:** one message per job on topic `crawl-jobs` (key = jobId), dead-letter topic `crawl-jobs-dlq`, manual commit after processing (at-least-once).
-- **Endpoints:** `POST /api/jobs` · `GET /api/jobs/{id}` · `GET /api/jobs/{id}/tree` · `GET /api/jobs?page=&pageSize=` · `GET /health`.
-- **React ↔ API:** the UI calls the REST API only (never the DB). Job Details polls `GET /api/jobs/{id}` every 2s and loads the tree once the job is Completed.
-
-Full design with diagrams, tables, worked example and edge cases: **[docs/DESIGN.md](docs/DESIGN.md)**
+Full design with diagrams, tables, a worked example and all edge cases: **[docs/DESIGN.md](docs/DESIGN.md)**
 
 ## How to run locally
-<!-- TODO: docker compose up, URLs, ports -->
+
+Requirements: Docker Desktop.
+
+```bash
+docker compose up -d --build --wait
+```
+
+| What | URL |
+|---|---|
+| React UI | http://localhost:3000 <!-- TODO: confirm port --> |
+| Crawl API | http://localhost:8080/api/jobs |
+| API health | http://localhost:8080/health |
+| API metrics (Prometheus) | http://localhost:8080/metrics |
+
+Try it from the command line:
+```bash
+curl -X POST http://localhost:8080/api/jobs -H "Content-Type: application/json" -d '{"url":"https://example.com","maxDepth":2}'
+curl http://localhost:8080/api/jobs/{jobId}
+curl http://localhost:8080/api/jobs/{jobId}/tree
+curl "http://localhost:8080/api/jobs?page=1&pageSize=20"
+```
+
+Stop: `docker compose down` (add `-v` to delete the data).
+
+The local SQL Server password is a throwaway development default. Override it with `MSSQL_SA_PASSWORD` in a `.env` file (see `.env.example`).
 
 ## How to run the tests
-<!-- TODO -->
+
+```bash
+dotnet test
+```
+Unit tests cover URL normalization, link extraction, the Domain Link Ratio, request validation (including SSRF), the outbox publisher, the tree builder and paging. The integration test crawls local HTML fixtures and checks pages, edges, depth and page limits, cycles and idempotency. <!-- TODO: confirm after step 5 -->
+
+CI: `.github/workflows/ci.yml` builds and tests on every push, and builds the Docker images.
+
+## Architecture in short
+
+```
+React UI ──REST──▶ Crawl API ──(one transaction: Job + Outbox)──▶ SQL Server
+                       │                                             ▲
+                       └─ Outbox publisher ──▶ Kafka crawl-jobs ──▶ Crawl Worker ──▶ target website
+                                                     │                    │
+                                                     └── crawl-jobs-dlq ◀─┘
+```
+
+| Project | Responsibility |
+|---|---|
+| `Crawler.Api` | REST endpoints, validation, creates jobs, outbox publisher |
+| `Crawler.Worker` | Kafka consumer, crawling, progress updates |
+| `Crawler.Core` | Domain: URL normalization, link extraction, Domain Link Ratio, entities, exceptions (no I/O) |
+| `Crawler.Infrastructure` | EF Core (SQL Server), Kafka producer / consumer |
+| `Crawler.Tests` | Unit and integration tests |
+| `web/` | React + Vite + TypeScript |
 
 ## Key architectural choices
-<!-- TODO: Kafka, one message per job, SQL Server, interfaces -->
+
+| Decision | Why | Alternative I rejected |
+|---|---|---|
+| **Kafka** | I know it well from production, so I could build retries, idempotency and a DLQ with confidence | RabbitMQ – fine too; the publisher is behind `IMessagePublisher` |
+| **One message per job** (the worker crawls the whole job with BFS) | Completion detection and progress stay simple under the time limit | One message per page – better parallelism, more coordination (listed under next steps) |
+| **Transactional outbox** | A DB transaction can't include Kafka; saving the job and publishing would be a dual write | Publish directly from the API – a job can stay Pending forever if Kafka is down |
+| **SQL Server + EF Core** | Alteva's stack; migrations generated from the entities | – |
+| **Idempotency in the database** (unique keys) | Correct even with several workers and redeliveries | In-memory de-duplication – lost on restart |
+| **Job lease (compare-and-set)** | Only one worker processes a job; a dead worker's job is taken over | No lease – two workers could crawl the same job after a rebalance |
+| **Tree from the first discovering parent; all links in Edges** | Links form a graph with cycles; the tree can't loop, and no link is lost | Build the tree from Edges – infinite with cycles |
+| **Polling every 2s** | Simple and allowed by the spec | SSE / SignalR (stretch, listed under next steps) |
+
+## Data model and SQL performance
+
+Tables: `Jobs`, `Pages`, `Edges`, `OutboxMessages`. Every table has `CreatedAt` / `UpdatedAt`, set by one EF Core interceptor.
+
+| Index | Query it serves |
+|---|---|
+| `Jobs (CreatedAt DESC)` | History, most recent first, with `OFFSET / FETCH` |
+| `Jobs (Status, LeaseUntil)` | Finding jobs whose worker died |
+| `UNIQUE Pages (JobId, UrlHash)` | De-duplication and idempotency. SHA-256 hash, because SQL Server index keys are limited to 1,700 bytes and URLs can be longer |
+| Pages clustered on `(JobId, Id)` | The tree query reads one contiguous range per job |
+| `PK Edges (JobId, ParentPageId, ChildPageId)` | Idempotent edges |
+| `OutboxMessages (CreatedAt) WHERE SentAt IS NULL` | Filtered index: the publisher finds unsent messages fast |
+
+Index column order: equality columns first, the range / sort column last.
 
 ## Message schema
-<!-- TODO -->
+
+Topic `crawl-jobs`, key = `jobId`, headers `correlationId` (= jobId), `messageId`, `attempt`.
+```json
+{
+  "messageId": "guid",
+  "jobId": "guid",
+  "url": "https://example.com",
+  "maxDepth": 2,
+  "requestedAt": "2026-12-21T10:30:00Z",
+  "schemaVersion": 1
+}
+```
 
 ## Idempotency strategy
-<!-- TODO -->
+
+The worker assumes at-least-once delivery. The same message delivered twice must not create duplicate rows:
+- **Job claim:** a compare-and-set `UPDATE` that succeeds only if the job is Pending, or Running with an expired lease. A finished job is skipped; a job with a valid lease is retried after the lease expires, so no message is lost.
+- **Pages:** unique index on `(JobId, UrlHash)`; a unique-key violation is treated as "already saved".
+- **Edges:** composite primary key.
+- **Each page is saved atomically:** the page result, its new child pages and edges in one `SaveChanges`.
+- **Counters** (`PagesCrawled`, `AverageRatio`, ...) are recalculated from the table at the end, so a retry can't double-count.
+- A crashed job resumes from the pages already saved.
 
 ## Retry policy and DLQ
-<!-- TODO -->
+
+| Failure | Transient? | Handling |
+|---|---|---|
+| HTTP timeout, 5xx, 429, network error | Yes | 3 retries with exponential backoff |
+| 404 / 403 / not HTML / over 2 MB on a page | No | Page saved with the error, crawl continues |
+| Start page unreachable, 404 or 403 | No | Job `Failed` with a reason (a result, not a crash – no DLQ) |
+| SQL transient error | Yes | EF Core retry on failure |
+| Message can't be parsed (poison) | No | Straight to `crawl-jobs-dlq`; the job (from the message key) is marked `Failed` |
+| Job processing fails 3 times | – | `crawl-jobs-dlq` + job `Failed` |
+| Kafka down when a job is created | Yes | The outbox keeps the message and retries every second |
+
+The offset is committed only after the job is finished or the DLQ write succeeds.
+
+## Observability
+
+- **Structured JSON logs** with `jobId` in the log scope everywhere (API → outbox → Kafka headers → worker), so one `jobId` shows the whole path. Event names: `JobCreated`, `OutboxMessagePublished`, `JobStarted`, `PageCrawled`, `PageFetchFailed`, `JobCompleted`, `JobFailed`, `MessageSentToDlq`.
+- **Metrics** at `/metrics` (OpenTelemetry, Prometheus format).
+- **Health** at `/health` in the API and the worker: checks SQL Server and Kafka (Kafka down = Degraded in the API, because the outbox keeps working).
+- **Errors:** our own exception classes and one global `IExceptionHandler` returning ProblemDetails with `jobId` and `traceId`. No stack traces are returned to the client.
+
+## Security
+
+- **SSRF protection:** the API rejects `localhost`, private and link-local IPs (including `169.254.169.254` and tricks like `http://2130706433`); the worker checks the resolved IP of every connection, including redirects.
+- No real secrets in the repository; configuration through `IOptions<T>` + environment variables, validated on startup.
+- Containers run as a non-root user.
 
 ## Assumptions
-<!-- TODO: from README-NOTES.md -->
+
+- The spec has no users or authentication, so this is a single-user system and the history shows all jobs.
+- Only pages on the same host as the start URL are crawled; external links count in the ratio but are not followed. If the start page redirects to another host (e.g. `www.`), the final host is used.
+- `www.example.com` and `example.com` are different hosts.
+- The start page is depth 0; default `maxDepth` is 2 (max 5, configurable).
+- The ratio is computed on unique links after normalization; `mailto:`, `tel:` and non-http(s) links are ignored.
+- The same URL submitted twice creates two independent jobs.
+- The same link twice on one page counts once; a URL found on several pages is crawled once, with an edge from every parent.
+- Limits (configurable): 200 pages per job, 10s HTTP timeout, 3 retries, 2 MB per page, 10 minutes per job.
 
 ## What I implemented first (and why)
-<!-- TODO -->
+
+1. **The design and the rules for the AI** (`docs/DESIGN.md`, `CLAUDE.md`) – under time pressure, decisions made up front save the most time.
+2. **The domain logic with tests** (normalization, link extraction, ratio) – it is 30% of the grade (correctness) and has no dependencies.
+3. **The database and the API with the outbox** – the contract the worker and the UI build on.
+4. **The worker** with idempotency, retries and the DLQ – the event-driven core.
+5. **The React UI** – kept simple.
+6. **README and CI.**
 
 ## What I cut (and why)
-<!-- TODO -->
+
+- **Cancel job** – optional in the spec; the `Canceled` status exists in the model.
+- **SSE / SignalR** – a stretch goal; polling is allowed.
+- **robots.txt and per-host rate limiting** – needed for a production crawler, not for the assessment.
+- **Data retention job** – designed (docs/DESIGN.md 6f), not implemented.
+- **Authentication / users** – not in the spec.
 
 ## Known limitations
-<!-- TODO -->
+
+<!-- TODO: add anything found during testing -->
+- One worker processes one job at a time; a very large site is limited by the page limit and the job time limit.
+- With several API instances the outbox could publish a message twice (safe, because the worker is idempotent).
+- OpenTelemetry is pinned to 1.16.0 (the newest version does not support .NET 8); the Prometheus exporter is a beta package.
+- Behind a TLS-inspecting proxy, put its CA certificate in the git-ignored `certs/` folder before building the images.
 
 ## What I would do next with more time
-<!-- TODO: from README-NOTES.md -->
+
+- One message per page (fan-out), so several workers crawl one job in parallel.
+- Cancel job; SSE / SignalR instead of polling.
+- Data retention: a daily cleanup of jobs older than 30 days, with cascade deletes in batches.
+- Outbox with `WITH (UPDLOCK, READPAST)` for several API instances.
+- Authentication and a `UserId` column, with an index on `(UserId, CreatedAt)`.
+- Dev and prod environments on Kubernetes: ConfigMaps for settings, Kubernetes Secrets from Azure Key Vault for the SQL password, the same image everywhere.
+- robots.txt and per-host rate limiting.
 
 ## How I used AI
-<!-- TODO: Claude Code, CLAUDE.md rules, what I checked myself -->
+
+I used **Claude Code** for the implementation, as the assignment suggests. I wrote the design (`docs/DESIGN.md`) and the working rules (`CLAUDE.md`) first, then had Claude implement **one small step at a time**. After each step I read the code, ran the tests and checked it live in Docker, and I corrected the design when the review found problems. I also ran a separate review session against the assignment and the rubric, which found real issues (for example, a lease edge case that could lose a message) that I then fixed.
 
 ## Time spent
-<!-- TODO -->
+
+About 4 hours, 10:00–14:00 <!-- TODO: confirm -->.
