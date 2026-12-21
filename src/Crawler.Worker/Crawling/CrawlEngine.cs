@@ -33,8 +33,9 @@ public class CrawlEngine(
 
     private async Task<CrawlOutcome> CrawlWithTimeLimitAsync(Job job, CancellationToken cancellationToken)
     {
-        using var timeLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeLimit.CancelAfter(TimeSpan.FromMinutes(options.Value.JobTimeoutMinutes));
+        // The timer comes from the TimeProvider, so a test can move the clock instead of waiting 10 minutes.
+        using var timeLimit = new CancellationTokenSource(TimeSpan.FromMinutes(options.Value.JobTimeoutMinutes), clock);
+        using var shutdown = cancellationToken.Register(timeLimit.Cancel); // a stop of the worker also stops the crawl
         try
         {
             return await CrawlAsync(job, timeLimit.Token);

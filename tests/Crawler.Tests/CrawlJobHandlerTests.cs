@@ -7,6 +7,7 @@ using Crawler.Worker.Crawling;
 using Crawler.Worker.Messaging;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Crawler.Tests;
 
@@ -28,10 +29,11 @@ public sealed class CrawlJobHandlerTests : IDisposable
     private readonly SqliteDatabase _database = new();
     private readonly FixtureSite _site = new();
     private readonly FakePublisher _publisher = new();
+    private readonly LogCapture _logs = new();
     private readonly ServiceProvider _services;
 
     public CrawlJobHandlerTests() => _services = new ServiceCollection()
-        .AddLogging()
+        .AddLogging(logging => logging.AddProvider(_logs))
         .AddSingleton(TimeProvider.System)
         .AddDbContext<CrawlerDbContext>(_database.Configure)
         .AddScoped<IJobRepository, JobRepository>()
@@ -196,5 +198,22 @@ public sealed class CrawlJobHandlerTests : IDisposable
         _site.Errors.Clear();
         await Handle(job);
         Assert.Equal((JobStatus.Completed, 1), ((await Load(job)).Status, (await Load(job)).Attempts));
+    }
+
+    [Fact]
+    public async Task Every_log_line_of_a_job_has_the_job_id_and_the_message_id_in_its_scope()
+    {
+        var job = await CreateJob();
+        var message = new CrawlJobRequested(Guid.NewGuid(), job.Id, job.Url, job.MaxDepth, DateTime.UtcNow, 1);
+        await HandleRaw(job.Id.ToString(), message.ToJson());
+
+        var started = _logs.Find("JobStarted");
+        Assert.NotNull(started);
+        Assert.Contains(started.Scope, item => item.Key == "jobId" && Equals(item.Value, job.Id));
+        Assert.Contains(started.Scope, item => item.Key == "messageId" && Equals(item.Value, message.MessageId));
+        // Not only JobStarted: every line that the worker wrote while it handled this message.
+        var lines = _logs.Entries.Where(entry => entry.Category.StartsWith("Crawler.")).ToList();
+        Assert.NotEmpty(lines);
+        Assert.All(lines, line => Assert.Contains(line.Scope, item => item.Key == "jobId" && Equals(item.Value, job.Id)));
     }
 }

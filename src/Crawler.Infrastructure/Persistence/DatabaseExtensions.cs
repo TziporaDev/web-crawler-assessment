@@ -34,6 +34,15 @@ public static class DatabaseExtensions
     public static async Task MigrateDatabaseAsync(this IServiceProvider services)
     {
         await using var scope = services.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<CrawlerDbContext>().Database.MigrateAsync();
+        var database = scope.ServiceProvider.GetRequiredService<CrawlerDbContext>().Database;
+        if (database.IsSqlServer())
+        {
+            await database.MigrateAsync();
+        }
+        else
+        {
+            // The migrations are written for SQL Server. The API tests run on SQLite and take the schema from the model.
+            await database.EnsureCreatedAsync();
+        }
     }
 }

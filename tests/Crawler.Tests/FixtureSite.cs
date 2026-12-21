@@ -19,6 +19,9 @@ public class FixtureSite : IPageFetcher
     /// <summary>URL -> HTML, for pages that a test builds itself. It wins over the files.</summary>
     public Dictionary<string, string> Html { get; } = [];
 
+    /// <summary>Runs on every request with its number (1 = the first), for example to move a test clock.</summary>
+    public Action<int>? BeforeRequest { get; set; }
+
     public async Task<FetchedPage> FetchAsync(Uri url, string? allowedHost, CancellationToken cancellationToken)
     {
         if (Requests.Count == CrashAfter)
@@ -26,6 +29,7 @@ public class FixtureSite : IPageFetcher
             throw new InvalidOperationException("crash");
         }
         Requests.Add(url.AbsoluteUri);
+        BeforeRequest?.Invoke(Requests.Count);
 
         if (Errors.TryGetValue(url.AbsoluteUri, out var error))
         {

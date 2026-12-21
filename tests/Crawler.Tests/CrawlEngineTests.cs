@@ -28,7 +28,7 @@ public sealed class CrawlEngineTests : IDisposable
     }
 
     /// <summary>Claims the job and crawls it, like the worker does.</summary>
-    private async Task Run(Guid jobId, int maxPages = 200)
+    private async Task Run(Guid jobId, int maxPages = 200, TimeProvider? clock = null)
     {
         await using var db = _database.CreateContext();
         var jobs = new JobRepository(db, TimeProvider.System);
@@ -37,7 +37,7 @@ public sealed class CrawlEngineTests : IDisposable
         var engine = new CrawlEngine(
             _site, new PageRepository(db), jobs,
             Microsoft.Extensions.Options.Options.Create(new CrawlerOptions { MaxPagesPerJob = maxPages }),
-            TimeProvider.System, NullLogger<CrawlEngine>.Instance);
+            clock ?? TimeProvider.System, NullLogger<CrawlEngine>.Instance);
         try
         {
             await engine.RunAsync(claim.Job!, CancellationToken.None);
@@ -305,5 +305,81 @@ public sealed class CrawlEngineTests : IDisposable
             CancellationToken.None);
 
         Assert.Equal(ColumnLimits.Message, (await LoadJob(jobId)).FailureReason!.Length);
+    }
+
+    private void ServeSiteOfLeaves(int links)
+    {
+        _site.Html["https://site.test/"] = string.Concat(Enumerable.Range(1, links).Select(i => $"<a href=\"/{i}\">{i}</a>"));
+        foreach (var i in Enumerable.Range(1, links))
+        {
+            _site.Html[$"https://site.test/{i}"] = "<p>no links</p>";
+        }
+    }
+
+    [Fact]
+    public async Task A_site_with_exactly_the_page_limit_finishes_without_limit_reached()
+    {
+        ServeSiteOfLeaves(links: 4); // the start page + 4 pages = exactly 5
+        var jobId = await CreateJob(maxDepth: 1);
+
+        await Run(jobId, maxPages: 5);
+
+        var job = await LoadJob(jobId);
+        Assert.Equal((JobStatus.Completed, 5, false), (job.Status, job.PagesCrawled, job.LimitReached));
+    }
+
+    [Fact]
+    public async Task A_site_with_one_page_more_than_the_limit_stops_with_limit_reached()
+    {
+        ServeSiteOfLeaves(links: 5); // 6 pages, the limit is 5
+        var jobId = await CreateJob(maxDepth: 1);
+
+        await Run(jobId, maxPages: 5);
+
+        var job = await LoadJob(jobId);
+        Assert.Equal((JobStatus.Completed, 5, true), (job.Status, job.PagesCrawled, job.LimitReached));
+    }
+
+    [Fact]
+    public async Task The_job_time_limit_fails_the_job_and_keeps_the_pages_saved_so_far()
+    {
+        var clock = new ManualTimeProvider();
+        // The 10 minutes pass while the second page is requested (the default limit is 10 minutes).
+        _site.BeforeRequest = request =>
+        {
+            if (request == 2)
+            {
+                clock.Advance(TimeSpan.FromMinutes(11));
+            }
+        };
+        var jobId = await CreateJob();
+
+        await Run(jobId, clock: clock);
+
+        var job = await LoadJob(jobId);
+        Assert.Equal((JobStatus.Failed, "Job time limit reached"), (job.Status, job.FailureReason));
+        Assert.NotNull(job.CompletedAt);
+        Assert.Null(job.LeaseOwner);
+        Assert.Equal(1, job.PagesCrawled); // the start page was saved before the limit
+        Assert.True((await LoadPages(jobId))["https://site.test/"].IsCrawled);
+    }
+
+    [Fact]
+    public async Task A_finished_job_has_created_started_and_completed_times_in_order()
+    {
+        var jobId = await CreateJob();
+        var before = DateTime.UtcNow.AddSeconds(-1);
+
+        await Run(jobId);
+
+        var job = await LoadJob(jobId);
+        Assert.NotEqual(default, job.CreatedAt);
+        Assert.NotNull(job.StartedAt);
+        Assert.NotNull(job.CompletedAt);
+        Assert.True(job.CreatedAt >= before, "CreatedAt is set by the interceptor, in UTC");
+        Assert.True(job.CreatedAt <= job.StartedAt && job.StartedAt <= job.CompletedAt, "created <= started <= completed");
+        Assert.True(job.UpdatedAt >= job.CompletedAt);
+        Assert.All([job.CreatedAt, job.StartedAt!.Value, job.CompletedAt!.Value, job.UpdatedAt],
+            time => Assert.Equal(DateTimeKind.Utc, time.Kind));
     }
 }

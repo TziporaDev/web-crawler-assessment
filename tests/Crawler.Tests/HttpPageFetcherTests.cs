@@ -154,4 +154,77 @@ public class HttpPageFetcherTests
                 ? Task.FromResult(Redirect("http://localhost:1/"))
                 : base.SendAsync(request, cancellationToken);
     }
+
+    /// <summary>The first requests wait until the client gives up (a server that does not answer).</summary>
+    private class HangingServer(int hangingRequests) : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (++Requests <= hangingRequests)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            return Html();
+        }
+    }
+
+    private static Task<FetchedPage> FetchWithOneSecondTimeout(HttpMessageHandler server) =>
+        new HttpPageFetcher(
+            new HttpClient(server),
+            Microsoft.Extensions.Options.Options.Create(new CrawlerOptions
+            {
+                HttpTimeoutSeconds = 1, HttpRetryCount = 1, HttpRetryBaseDelayMs = 0
+            }),
+            NullLogger<HttpPageFetcher>.Instance).FetchAsync(Url, "site.test", CancellationToken.None);
+
+    [Fact]
+    public async Task A_timeout_is_retried_and_the_second_attempt_can_succeed()
+    {
+        var server = new HangingServer(hangingRequests: 1);
+
+        Assert.Equal("<p>ok</p>", (await FetchWithOneSecondTimeout(server)).Html);
+        Assert.Equal(2, server.Requests);
+    }
+
+    [Fact]
+    public async Task A_server_that_never_answers_gives_a_transient_error_after_the_retries()
+    {
+        var server = new HangingServer(hangingRequests: int.MaxValue);
+
+        var error = await Assert.ThrowsAsync<TransientFetchException>(() => FetchWithOneSecondTimeout(server));
+
+        Assert.Equal("timed out after 1 seconds", error.Message);
+        Assert.Null(error.StatusCode); // no HTTP response at all
+        Assert.Equal(2, server.Requests); // the first attempt + 1 retry
+    }
+
+    [Fact]
+    public async Task An_image_is_not_html()
+    {
+        var server = new FakeServer(() => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent([0x89, 0x50, 0x4E, 0x47]) { Headers = { ContentType = new("image/png") } }
+        });
+
+        var error = await Assert.ThrowsAsync<NotHtmlException>(() => Fetch(server));
+
+        Assert.Equal(("is not HTML (image/png)", 200), (error.Message, error.StatusCode));
+        Assert.Single(server.Requests); // not retried: it is a permanent error
+    }
+
+    [Fact]
+    public async Task A_response_without_a_content_type_is_not_html()
+    {
+        var server = new FakeServer(() => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(Encoding.UTF8.GetBytes("<p>looks like html</p>"))
+        });
+
+        var error = await Assert.ThrowsAsync<NotHtmlException>(() => Fetch(server));
+
+        Assert.Equal("is not HTML (no content type)", error.Message);
+    }
 }

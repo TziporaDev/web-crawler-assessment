@@ -1,6 +1,6 @@
 # Test catalog – edge cases and where they are tested
 
-Run all automated tests: `dotnet test` (unit + integration, SQLite in-memory for the database tests).
+Run all automated tests: `dotnet test` (unit + integration; SQLite in-memory for the database tests; the API and the worker run in memory with `WebApplicationFactory`, without Kafka).
 UI end to end (with the system running): `node web/e2e/ui-check.mjs`.
 
 Legend: ✅ automated test · 🖐 verified by hand in Docker (real SQL Server, Kafka, browser)
@@ -19,8 +19,11 @@ Legend: ✅ automated test · 🖐 verified by hand in Docker (real SQL Server, 
 | SSRF: localhost, 127.x, `127.1`, `2130706433`, `0x7f000001`, 0.0.0.0, 10.x, 172.16–31.x, 192.168.x, 169.254.169.254, `::1`, IPv4-mapped IPv6, fd00::, fe80:: | 400 | ✅ `Rejects_internal_addresses` (17 cases) |
 | Public addresses next to the private ranges (172.15.x, 172.32.x, `localhost.example.com`, public IPv6) | accepted | ✅ `Accepts_public_addresses` |
 | Invalid request | nothing is saved | ✅ `JobServiceTests.Invalid_request_saves_nothing` |
-| Job id that is not a GUID | 400 | 🖐 |
-| Unknown job id | 404 ProblemDetails with jobId and traceId | ✅ `Get_of_an_unknown_job_throws`, `Tree_of_an_unknown_job_throws` · 🖐 HTTP response |
+| Job id that is not a GUID | 400 ProblemDetails | ✅ `ApiTests.A_job_id_that_is_not_a_guid_returns_400` |
+| Unknown job id | 404 ProblemDetails with jobId and traceId | ✅ `ApiTests.An_unknown_job_id_returns_404_with_the_job_id_and_a_trace_id`, `The_tree_of_an_unknown_job_returns_404_too`, `JobServiceTests.Get_of_an_unknown_job_throws` |
+| Valid POST | 202, `Location` header, `{ jobId }`; the new job is Pending | ✅ `ApiTests.Post_a_valid_job_returns_202_with_a_location_and_the_job_id` |
+| Invalid body (bad URL, localhost, depth 99, `{}`) | 400 ProblemDetails with a message and a traceId | ✅ `ApiTests.Post_an_invalid_body_returns_400_with_problem_details_and_a_trace_id` (4 cases) |
+| Body that is not JSON | 400, no .NET type names, no stack trace | ✅ `ApiTests.Post_a_body_that_is_not_json_returns_400_without_internal_details` |
 
 ## 2. Jobs, outbox and history
 
@@ -71,7 +74,10 @@ Legend: ✅ automated test · 🖐 verified by hand in Docker (real SQL Server, 
 | Same URL linked from many pages; external pages | fetched once; external never fetched | ✅ `Every_url_is_fetched_once_and_external_pages_never` |
 | Cycle A → B → A | stored as an edge, not crawled again | ✅ `Crawls_the_site...`, `TreeBuilderTests.Builds_the_design_example_with_a_cycle` |
 | maxDepth 0 | only the start page | ✅ `Depth_zero_crawls_only_the_start_page` |
-| Page limit reached | stops, `limitReached = true` | ✅ `Stops_at_the_page_limit` · 🖐 iana.org stopped at 200 |
+| Page limit reached | stops, `limitReached = true` | ✅ `Stops_at_the_page_limit`, `A_site_with_one_page_more_than_the_limit_stops_with_limit_reached` · 🖐 iana.org stopped at 200 |
+| A site with exactly the page limit | finishes, `limitReached = false` | ✅ `A_site_with_exactly_the_page_limit_finishes_without_limit_reached` |
+| Job time limit (10 minutes) | job Failed with "Job time limit reached", pages saved so far are kept | ✅ `The_job_time_limit_fails_the_job_and_keeps_the_pages_saved_so_far` (a fake clock moves 11 minutes) |
+| Finished job | `CreatedAt`, `StartedAt`, `CompletedAt` set, in UTC and in order | ✅ `A_finished_job_has_created_started_and_completed_times_in_order` |
 | Unreachable start page | job Failed with a reason | ✅ `Unreachable_start_page_fails_the_job` |
 | Start page is not HTML | Completed, ratio 0 | ✅ `Start_page_that_is_not_html_completes_with_ratio_zero` |
 | Start page redirects to another host (`www.`) | allowed, final host used | ✅ `Start_page_can_redirect_to_another_host` |
@@ -88,11 +94,15 @@ Legend: ✅ automated test · 🖐 verified by hand in Docker (real SQL Server, 
 |---|---|---|
 | 503, 429 | retried | ✅ `HttpPageFetcherTests.Retries_transient_errors` |
 | Transient error that never recovers | gives up after the retries | ✅ `Gives_up_after_the_retries` |
+| HTTP timeout | retried; the second attempt can succeed | ✅ `A_timeout_is_retried_and_the_second_attempt_can_succeed` |
+| Server that never answers | transient error "timed out after N seconds" after the retries | ✅ `A_server_that_never_answers_gives_a_transient_error_after_the_retries` |
 | 404, 403 | not retried | ✅ `Does_not_retry_permanent_errors` |
 | Redirect | followed, final URL returned | ✅ `Follows_a_redirect_and_returns_the_final_url` |
 | Redirect to another host | only for the start page | ✅ `Redirect_to_another_host_is_allowed_only_without_an_allowed_host` |
 | Redirect loop, redirect to `ftp:` | rejected | ✅ `Rejects_bad_redirects` |
 | PDF / XHTML | only HTML accepted (XHTML counts) | ✅ `Accepts_only_html` |
+| `image/png` | not HTML, not retried | ✅ `An_image_is_not_html` |
+| No `Content-Type` header | not HTML | ✅ `A_response_without_a_content_type_is_not_html` |
 | Page over 2 MB | rejected | ✅ `Rejects_a_page_that_is_too_large` |
 | Host that resolves to a private address | blocked before connecting | ✅ `Blocks_a_host_that_resolves_to_a_private_address` |
 | Redirect to a private address | blocked | ✅ `Blocks_a_redirect_to_a_private_address` |
@@ -132,7 +142,17 @@ Legend: ✅ automated test · 🖐 verified by hand in Docker (real SQL Server, 
 | Sequential GUIDs | grow in SQL Server sort order, unique across threads | ✅ `SequentialGuidTests` |
 | Unique keys and cascades on real SQL Server | as designed | 🖐 (SQLite is used in automated tests) |
 
-## 9. UI
+## 9. Observability and health
+
+| Edge case | Expected | Test |
+|---|---|---|
+| `JobCreated` (API) | `jobId` is in the log scope | ✅ `ApiTests.The_job_id_is_in_the_log_scope_of_JobCreated` |
+| `JobStarted` (worker) | `jobId` and `messageId` are in the log scope, and in every line the worker writes for the message | ✅ `CrawlJobHandlerTests.Every_log_line_of_a_job_has_the_job_id_and_the_message_id_in_its_scope` |
+| `/health` in the API | 200 Healthy | ✅ `ApiTests.The_api_has_a_health_endpoint` · 🖐 Degraded with Kafka down |
+| `/health` in the worker | 200 Healthy | ✅ `WorkerHostTests.The_worker_has_a_health_endpoint` · 🖐 503 with Kafka down |
+| `/metrics` in the worker | 200 | ✅ `WorkerHostTests.The_worker_exposes_metrics` |
+
+## 10. UI
 
 | Edge case | Expected | Test |
 |---|---|---|
