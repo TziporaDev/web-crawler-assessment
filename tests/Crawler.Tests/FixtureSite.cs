@@ -16,6 +16,9 @@ public class FixtureSite : IPageFetcher
     /// <summary>URL -> the exception to throw.</summary>
     public Dictionary<string, Exception> Errors { get; } = [];
 
+    /// <summary>URL -> HTML, for pages that a test builds itself. It wins over the files.</summary>
+    public Dictionary<string, string> Html { get; } = [];
+
     public async Task<FetchedPage> FetchAsync(Uri url, string? allowedHost, CancellationToken cancellationToken)
     {
         if (Requests.Count == CrashAfter)
@@ -29,6 +32,11 @@ public class FixtureSite : IPageFetcher
             throw error;
         }
         var finalUrl = Redirects.TryGetValue(url.AbsoluteUri, out var target) ? new Uri(target) : url;
+
+        if (Html.TryGetValue(finalUrl.AbsoluteUri, out var html))
+        {
+            return new FetchedPage(finalUrl, 200, html);
+        }
 
         var name = finalUrl.AbsolutePath.Trim('/');
         var file = Path.Combine(AppContext.BaseDirectory, "fixtures", "site", $"{(name == "" ? "index" : name)}.html");

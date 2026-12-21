@@ -102,9 +102,10 @@ public class JobRepository(CrawlerDbContext db, TimeProvider clock) : IJobReposi
         Guid jobId, string owner, JobResult result, CancellationToken cancellationToken)
     {
         var now = UtcNow();
+        var failureReason = ColumnLimits.Truncate(result.FailureReason); // ExecuteUpdate skips the entity setters
         return await Owned(jobId, owner).ExecuteUpdateAsync(set => set
             .SetProperty(job => job.Status, result.Status)
-            .SetProperty(job => job.FailureReason, result.FailureReason)
+            .SetProperty(job => job.FailureReason, failureReason)
             .SetProperty(job => job.PagesCrawled, result.Statistics.Crawled)
             .SetProperty(job => job.PagesFailed, result.Statistics.Failed)
             .SetProperty(job => job.AverageRatio, result.Statistics.AverageRatio)
@@ -118,11 +119,12 @@ public class JobRepository(CrawlerDbContext db, TimeProvider clock) : IJobReposi
     public async Task FailPendingAsync(Guid jobId, string reason, CancellationToken cancellationToken)
     {
         var now = UtcNow();
+        var failureReason = ColumnLimits.Truncate(reason);
         await db.Jobs
             .Where(job => job.Id == jobId && job.Status == JobStatus.Pending)
             .ExecuteUpdateAsync(set => set
                 .SetProperty(job => job.Status, JobStatus.Failed)
-                .SetProperty(job => job.FailureReason, reason)
+                .SetProperty(job => job.FailureReason, failureReason)
                 .SetProperty(job => job.CompletedAt, now)
                 .SetProperty(job => job.UpdatedAt, now), cancellationToken);
     }

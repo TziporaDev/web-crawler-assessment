@@ -73,4 +73,15 @@ public class CrawlRequestValidatorTests
         Validate(longest);
         Assert.Throws<InvalidCrawlRequestException>(() => Validate(longest + "a"));
     }
+
+    [Fact]
+    public void Rejects_a_url_that_is_too_long_after_normalization()
+    {
+        // 400 characters, but each "e with accent" becomes 6 characters when it is percent-encoded.
+        var url = "https://example.com/" + new string((char)0xE9, 400);
+
+        Assert.True(url.Length < 2048);
+        var error = Assert.Throws<InvalidCrawlRequestException>(() => Validate(url));
+        Assert.Contains("after normalization", error.Message);
+    }
 }

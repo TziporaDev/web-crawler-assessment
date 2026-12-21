@@ -68,7 +68,8 @@ namespace Crawler.Infrastructure.Persistence.Migrations
                         .HasColumnType("datetime2");
 
                     b.Property<string>("FailureReason")
-                        .HasColumnType("nvarchar(max)");
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
 
                     b.Property<string>("LeaseOwner")
                         .HasMaxLength(200)
@@ -107,7 +108,8 @@ namespace Crawler.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Url")
                         .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasMaxLength(2048)
+                        .HasColumnType("nvarchar(2048)");
 
                     b.HasKey("Id");
 
@@ -196,7 +198,8 @@ namespace Crawler.Infrastructure.Persistence.Migrations
                         .HasColumnType("decimal(5,4)");
 
                     b.Property<string>("Error")
-                        .HasColumnType("nvarchar(max)");
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
 
                     b.Property<int?>("FetchDurationMs")
                         .HasColumnType("int");
@@ -218,7 +221,8 @@ namespace Crawler.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("NormalizedUrl")
                         .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasMaxLength(2048)
+                        .HasColumnType("nvarchar(2048)");
 
                     b.Property<int?>("OutgoingLinks")
                         .HasColumnType("int");

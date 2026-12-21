@@ -132,7 +132,9 @@ public class CrawlEngine(
                 page.DomainLinkRatio);
         }
 
+        // A link that does not fit in the column is counted in the ratio, but it is not stored as a page.
         return links
+            .Where(link => link.AbsoluteUri.Length <= ColumnLimits.Url)
             .Select(link => new PageLink(link.AbsoluteUri, DomainLinkRatio.IsInternal(link, job.StartHost)))
             .ToList();
     }
@@ -153,6 +155,10 @@ public class CrawlEngine(
 
         if (isStartPage)
         {
+            if (finalUrl.AbsoluteUri.Length > ColumnLimits.Url)
+            {
+                throw new PermanentFetchException($"redirected to a URL longer than {ColumnLimits.Url} characters");
+            }
             page.NormalizedUrl = finalUrl.AbsoluteUri; // so links back to the home page find it
             if (!DomainLinkRatio.IsInternal(finalUrl, job.StartHost))
             {

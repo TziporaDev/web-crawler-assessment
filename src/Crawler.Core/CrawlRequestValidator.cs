@@ -21,6 +21,13 @@ public static class CrawlRequestValidator
         var parsedUrl = UrlNormalizer.Normalize(url)
             ?? throw new InvalidCrawlRequestException("url must be an absolute http or https URL.");
 
+        // Non-ASCII characters grow when they are percent-encoded, and the database stores the normalized URL.
+        if (parsedUrl.AbsoluteUri.Length > options.MaxUrlLength)
+        {
+            throw new InvalidCrawlRequestException(
+                $"url must not be longer than {options.MaxUrlLength} characters after normalization.");
+        }
+
         if (InternalNetwork.IsInternalHost(parsedUrl))
         {
             throw new InvalidCrawlRequestException("url must not point to localhost or a private network.");

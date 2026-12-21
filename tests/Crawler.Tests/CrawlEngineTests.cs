@@ -243,4 +243,67 @@ public sealed class CrawlEngineTests : IDisposable
             CancellationToken.None));
         Assert.Equal(JobStatus.Completed, (await LoadJob(jobId)).Status);
     }
+
+    [Fact]
+    public async Task A_link_that_does_not_fit_in_the_column_is_counted_but_not_stored()
+    {
+        var tooLong = "https://site.test/".PadRight(ColumnLimits.Url + 1, (char)97);
+        _site.Html["https://site.test/"] = $"<a href=\"/ok\">ok</a><a href=\"{tooLong}\">long</a>";
+        _site.Html["https://site.test/ok"] = "<p>no links</p>";
+        var jobId = await CreateJob();
+
+        await Run(jobId);
+
+        var pages = await LoadPages(jobId);
+        Assert.Equal(["https://site.test/", "https://site.test/ok"], pages.Keys.Order());
+        Assert.Equal(2, pages["https://site.test/"].OutgoingLinks); // the ratio still sees both links
+        Assert.Equal(JobStatus.Completed, (await LoadJob(jobId)).Status);
+    }
+
+    [Fact]
+    public async Task A_long_error_message_is_cut_to_the_column_size()
+    {
+        _site.Errors["https://site.test/about"] = new PermanentFetchException(new string((char)120, 5000), 500);
+        var jobId = await CreateJob();
+
+        await Run(jobId);
+
+        var error = (await LoadPages(jobId))["https://site.test/about"].Error!;
+        Assert.Equal(ColumnLimits.Message, error.Length);
+        Assert.EndsWith("...", error);
+    }
+
+    [Fact]
+    public async Task A_start_page_that_redirects_to_a_url_that_does_not_fit_fails_the_job_with_a_reason()
+    {
+        var longUrl = "https://site.test/".PadRight(ColumnLimits.Url + 1, (char)97);
+        _site.Redirects["https://site.test/"] = longUrl;
+        _site.Html[longUrl] = "<p>no links</p>";
+        var jobId = await CreateJob();
+
+        await Run(jobId);
+
+        var job = await LoadJob(jobId);
+        Assert.Equal(JobStatus.Failed, job.Status);
+        Assert.Contains("longer than 2048", job.FailureReason);
+    }
+
+    [Fact]
+    public async Task A_long_failure_reason_is_cut_to_the_column_size()
+    {
+        var jobId = await CreateJob();
+        await Run(jobId);
+        await using var db = _database.CreateContext();
+        var jobs = new JobRepository(db, TimeProvider.System);
+        await jobs.TryClaimAsync(jobId, Owner, TimeSpan.FromSeconds(30), CancellationToken.None); // finished jobs are not claimed
+
+        await db.Jobs.Where(job => job.Id == jobId).ExecuteUpdateAsync(set => set
+            .SetProperty(job => job.Status, JobStatus.Running).SetProperty(job => job.LeaseOwner, Owner)
+            .SetProperty(job => job.LeaseUntil, DateTime.UtcNow.AddMinutes(1)));
+        await jobs.FinishAsync(
+            jobId, Owner, new JobResult(JobStatus.Failed, new string((char)121, 5000), new PageStatistics(0, 0, null)),
+            CancellationToken.None);
+
+        Assert.Equal(ColumnLimits.Message, (await LoadJob(jobId)).FailureReason!.Length);
+    }
 }

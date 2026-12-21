@@ -35,7 +35,14 @@ public class Page : AuditableEntity
     public int? OutgoingLinks { get; set; }
     public int? InternalLinks { get; set; }
     public decimal? DomainLinkRatio { get; set; }
-    public string? Error { get; set; }
+    private string? _error;
+
+    /// <summary>Cut to the column size, so a long exception message can never make the save fail.</summary>
+    public string? Error
+    {
+        get => _error;
+        set => _error = ColumnLimits.Truncate(value);
+    }
     public int? FetchDurationMs { get; set; }
 
     /// <summary>SHA-256 (32 bytes): fits in an index key, a long URL does not.</summary>

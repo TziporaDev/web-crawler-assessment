@@ -1,3 +1,4 @@
+using Crawler.Core;
 using Crawler.Core.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
@@ -19,7 +20,9 @@ public class CrawlerDbContext(DbContextOptions<CrawlerDbContext> options) : DbCo
     {
         model.Entity<Job>(job =>
         {
+            job.Property(j => j.Url).HasMaxLength(ColumnLimits.Url);
             job.Property(j => j.StartHost).HasMaxLength(255);
+            job.Property(j => j.FailureReason).HasMaxLength(ColumnLimits.Message);
             job.Property(j => j.Status).HasConversion<string>().HasMaxLength(20);
             job.Property(j => j.LeaseOwner).HasMaxLength(200);
             job.Property(j => j.AverageRatio).HasPrecision(5, 4);
@@ -35,6 +38,8 @@ public class CrawlerDbContext(DbContextOptions<CrawlerDbContext> options) : DbCo
             page.HasKey(p => p.Id).IsClustered(false);
             page.HasIndex(p => new { p.JobId, p.Id }).IsUnique().IsClustered().HasDatabaseName("CX_Pages_JobId_Id");
 
+            page.Property(p => p.NormalizedUrl).HasMaxLength(ColumnLimits.Url);
+            page.Property(p => p.Error).HasMaxLength(ColumnLimits.Message);
             page.Property(p => p.UrlHash).HasColumnType("binary(32)");
             page.Property(p => p.DomainLinkRatio).HasPrecision(5, 4); // 0.0000 - 1.0000
 

@@ -14,7 +14,8 @@ public class CrawlerOptions
     [Range(0, 30)]
     public int MaxAllowedDepth { get; set; } = 5;
 
-    [Range(1, 60_000)]
+    /// <summary>Not more than the size of the database column (ColumnLimits.Url).</summary>
+    [Range(1, ColumnLimits.Url)]
     public int MaxUrlLength { get; set; } = 2048;
 
     [Range(1, 100_000)]
