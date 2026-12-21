@@ -385,7 +385,16 @@ Unexpected exceptions → 500 with a generic message (no stack trace to the clie
 | HTTP timeout | 10s | `Crawler__HttpTimeoutSeconds` |
 | HTTP retries | 3 | `Crawler__HttpRetryCount` |
 | Max page size | 2 MB | `Crawler__MaxPageSizeBytes` |
+| Delay before the first HTTP retry (doubles each time: 1s, 2s, 4s) | 1000 ms | `Crawler__HttpRetryBaseDelayMs` |
+| Max redirects followed for one page | 5 | `Crawler__MaxRedirects` |
+| User agent sent to the crawled sites | `WebCrawler/1.0` | `Crawler__UserAgent` |
+| Max URL length (validation) | 2048 | `Crawler__MaxUrlLength` |
+| Job time limit | 10 min | `Crawler__JobTimeoutMinutes` |
+| Job lease length / renew interval (5b) | 30s / 10s | `Crawler__LeaseSeconds`, `Crawler__LeaseRenewSeconds` |
 | Message processing attempts before DLQ | 3 | `Kafka__MaxProcessingAttempts` |
+| Partitions of `crawl-jobs` (the most workers that can run at the same time) | 3 | `Kafka__Partitions` |
+| Consumer group of the workers | `crawl-worker` | `Kafka__ConsumerGroup` |
+| Wait before the worker handles a failed message again | 5s | `Kafka__RetryDelaySeconds` |
 | Kafka data | persisted in a Docker volume, like SQL Server, so `docker compose down` doesn't lose unconsumed messages | – |
 | Kafka bootstrap servers | `kafka:29092` inside Docker, `localhost:9092` from the host | `Kafka__BootstrapServers` |
 | Topics | crawl-jobs / crawl-jobs-dlq | `Kafka__Topic`, `Kafka__DlqTopic` |

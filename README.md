@@ -14,7 +14,7 @@ docker compose up -d --build --wait
 
 | What | URL |
 |---|---|
-| React UI | http://localhost:3000 <!-- TODO: confirm port --> |
+| React UI | http://localhost:3000 (nginx serves the app and forwards `/api` to the API) |
 | Crawl API | http://localhost:8080/api/jobs |
 | API health | http://localhost:8080/health |
 | API metrics (Prometheus) | http://localhost:8080/metrics |
@@ -27,6 +27,8 @@ curl http://localhost:8080/api/jobs/{jobId}/tree
 curl "http://localhost:8080/api/jobs?page=1&pageSize=20"
 ```
 
+More workers: `docker compose up -d --scale worker=2` (the `crawl-jobs` topic has 3 partitions, so up to 3 workers share the jobs; each worker gets a free host port, see `docker compose ps`).
+
 Stop: `docker compose down` (add `-v` to delete the data).
 
 The local SQL Server password is a throwaway development default. Override it with `MSSQL_SA_PASSWORD` in a `.env` file (see `.env.example`).
@@ -36,7 +38,11 @@ The local SQL Server password is a throwaway development default. Override it wi
 ```bash
 dotnet test
 ```
-Unit tests cover URL normalization, link extraction, the Domain Link Ratio, request validation (including SSRF), the outbox publisher, the tree builder and paging. The integration test crawls local HTML fixtures and checks pages, edges, depth and page limits, cycles and idempotency. <!-- TODO: confirm after step 5 -->
+No test needs Docker or the internet.
+- **Unit tests:** URL normalization, link extraction, the Domain Link Ratio, request validation (including SSRF), exceptions, the audit interceptor, the outbox publisher, the tree builder, paging, and the HTTP fetcher (retries, redirects, size limit, private addresses blocked before connecting).
+- **Integration tests:** the real crawl engine and repositories on an in-memory SQLite database (unlike EF Core's InMemory provider, SQLite enforces unique indexes), with local HTML files in `tests/fixtures/site` as the website. They check pages, edges, ratios, depth and page limits, cycles, redirects and a failed start page. The idempotency test crashes the crawl after 0 to 4 pages, runs it again, and checks that the rows are identical to a clean run.
+- **Message handler tests:** job lease, duplicate delivery, waiting for a dead worker's lease, retries, the DLQ, poison messages and shutdown.
+- **Not covered by automated tests:** the React UI, and SQL Server itself. I checked both by hand: the whole flow in a headless browser against `http://localhost:3000` (start, progress, tree, history and error states), and the unique keys, cascade deletes and a killed worker against the real SQL Server and Kafka in Docker.
 
 CI: `.github/workflows/ci.yml` builds and tests on every push, and builds the Docker images.
 
@@ -57,7 +63,7 @@ React UI ──REST──▶ Crawl API ──(one transaction: Job + Outbox)─�
 | `Crawler.Core` | Domain: URL normalization, link extraction, Domain Link Ratio, entities, exceptions (no I/O) |
 | `Crawler.Infrastructure` | EF Core (SQL Server), Kafka producer / consumer |
 | `Crawler.Tests` | Unit and integration tests |
-| `web/` | React + Vite + TypeScript |
+| `web/` | React + Vite + TypeScript, served by nginx |
 
 ## Key architectural choices
 
@@ -168,8 +174,15 @@ The offset is committed only after the job is finished or the DLQ write succeeds
 
 ## Known limitations
 
-<!-- TODO: add anything found during testing -->
 - One worker processes one job at a time; a very large site is limited by the page limit and the job time limit.
+- If a worker dies, another worker takes over only after the 30 second job lease expires (I killed the owning worker in the middle of a crawl: the job was claimed again after 30 seconds, resumed from the saved pages, and had no duplicate rows).
+- Only static HTML is read. Links that JavaScript adds to the page are not found.
+- Every discovered link, including external ones, becomes a `Pages` row. A depth-1 crawl of `www.iana.org` (20 pages visited) stored 1,848 rows, because one page links to 1,623 URLs. The tree endpoint returns the whole tree in one response (about 1 MB for a 200-page crawl of that site); the UI renders only the branches that are open.
+- URLs that differ only in the query string are different pages, so a calendar or a filter can use up the page limit. The limit counts failed pages too.
+- A page that redirects to a page that was already crawled is saved with an explanation and counted in `pagesFailed`, although it is not really an error.
+- A site that blocks bots, or a network proxy that blocks the site, answers 403 or 418. If that happens on the start page, the job is `Failed` with "Start page returned 418".
+- The worker ignores HTTP proxy settings (`UseProxy = false`), because the SSRF check must see the real IP address of the site.
+- The React UI polls every 2 seconds. It has no automated tests.
 - With several API instances the outbox could publish a message twice (safe, because the worker is idempotent).
 - OpenTelemetry is pinned to 1.16.0 (the newest version does not support .NET 8); the Prometheus exporter is a beta package.
 - Behind a TLS-inspecting proxy, put its CA certificate in the git-ignored `certs/` folder before building the images.
@@ -190,4 +203,4 @@ I used **Claude Code** for the implementation, as the assignment suggests. I wro
 
 ## Time spent
 
-About 4 hours, 10:00–14:00 <!-- TODO: confirm -->.
+About 4 hours. The first project file was created at about 09:45; the commit times in `git log` show the rest of the timeline.
