@@ -283,4 +283,4 @@ I used **Claude Code** for the implementation, as the assignment suggests. I wro
 
 ## Time spent
 
-About 4 hours. The first project file was created at about 09:45; the commit times in `git log` show the rest of the timeline.
+About 4 hours (10:00–14:00), including reading the task and the design.
