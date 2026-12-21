@@ -87,6 +87,17 @@ services:
       api: # it applies the database migrations
         condition: service_healthy
 
+  web:
+    restart: unless-stopped
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    ports:
+      - "3000:80" # nginx serves the React app and forwards /api to the api service
+    depends_on:
+      api:
+        condition: service_healthy
+
 volumes:
   kafka-data:
   sqlserver-data:
