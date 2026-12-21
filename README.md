@@ -44,6 +44,8 @@ No test needs Docker or the internet.
 - **Message handler tests:** job lease, duplicate delivery, waiting for a dead worker's lease, retries, the DLQ, poison messages and shutdown.
 - **Not covered by automated tests:** the React UI, and SQL Server itself. I checked both by hand: the whole flow in a headless browser against `http://localhost:3000` (start, progress, tree, history and error states), and the unique keys, cascade deletes and a killed worker against the real SQL Server and Kafka in Docker.
 
+Check the UI end to end (with the system running; needs Node 22+ and Chrome, no `npm install`): `node web/e2e/ui-check.mjs`. It starts a crawl of `https://www.iana.org/` (depth 1) in a headless browser and checks progress, the tree, history and the error screens.
+
 CI: `.github/workflows/ci.yml` builds and tests on every push, and builds the Docker images.
 
 ## Architecture in short
