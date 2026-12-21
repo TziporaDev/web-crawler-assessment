@@ -1,3 +1,4 @@
+using Crawler.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,6 +23,7 @@ public static class DatabaseExtensions
             .UseSqlServer(connectionString, sql => sql.EnableRetryOnFailure()) // deadlocks, timeouts
             .AddInterceptors(provider.GetRequiredService<AuditInterceptor>()));
 
+        services.AddScoped<IJobRepository, JobRepository>();
         services.AddHealthChecks().AddDbContextCheck<CrawlerDbContext>("sqlserver");
         return services;
     }

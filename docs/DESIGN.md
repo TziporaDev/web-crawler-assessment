@@ -146,6 +146,7 @@ erDiagram
         nvarchar FailureReason
         int PagesCrawled
         int PagesFailed
+        bit LimitReached
         nvarchar LeaseOwner
         datetime2 LeaseUntil
         datetime2 UpdatedAt
@@ -421,7 +422,7 @@ Status: documented; implemented only if time allows (see README "What I would do
 | Method + URL | Request | Response |
 |---|---|---|
 | `POST /api/jobs` | `{ url, maxDepth? }` | `202 { jobId }` · `400` invalid URL / maxDepth |
-| `GET /api/jobs/{id}` | – | `200 { jobId, url, status, createdAt, startedAt, completedAt, pagesCrawled, failureReason }` · `404` |
+| `GET /api/jobs/{id}` | – | `200 { jobId, url, maxDepth, status, createdAt, startedAt, completedAt, pagesCrawled, pagesFailed, limitReached, failureReason }` · `404` |
 | `GET /api/jobs/{id}/tree` | – | `200 { url, ratio, isInternal, isCrawled, httpStatus, error, outgoingLinks: [urls], children: [...] }` – each node lists its discovered outgoing links (required by the spec). Pending job → empty tree; Failed job → the partial tree saved so far |
 | `GET /api/jobs?page=1&pageSize=20` | – | `200 { items: [...], page, pageSize, total }` (most recent first). `page < 1` or `pageSize` outside 1–100 → 400 |
 | `GET /health` | – | `200 Healthy` (API and Worker) |
@@ -480,7 +481,8 @@ Every screen has a loading state and an error message.
 | Content-Type `application/xhtml+xml` | Treated as HTML |
 | Invalid jobId in the route (not a GUID) | 400; unknown GUID → 404 |
 | Tree of a Pending job / Failed job | Empty tree / partial tree saved so far |
-| **SSRF:** URL pointing to `localhost`, private IPs (10.x, 192.168.x, 172.16–31.x) or `169.254.169.254` | Rejected with 400 (the crawler must not be used to reach internal services) |
+| **SSRF:** URL pointing to `localhost`, private IPs (10.x, 192.168.x, 172.16–31.x), `169.254.169.254`, or numeric tricks like `http://2130706433` | API: rejected with 400 |
+| **SSRF via DNS:** a public host name that resolves to a private IP, or a redirect to one | Worker: resolves the IP and checks it **before connecting** (custom `ConnectCallback`), and again after every redirect; blocked pages are saved with an error |
 | Duplicate Kafka message | Idempotent upserts, no duplicates |
 | Same message redelivered while the first run is still crawling | Job lease: the second run sees a valid lease and skips; unique-key violations are treated as "already saved" (section 5b) |
 | Worker crashes mid-job | Lease expires after 2 min; the redelivered message takes over and resumes from the saved pages |

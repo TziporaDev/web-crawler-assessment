@@ -1,0 +1,32 @@
+using Crawler.Core.Options;
+
+namespace Crawler.Core;
+
+public static class CrawlRequestValidator
+{
+    /// <returns>The parsed URL and the depth to use.</returns>
+    /// <exception cref="InvalidCrawlRequestException">The request is not valid.</exception>
+    public static (Uri Url, int MaxDepth) Validate(string? url, int? maxDepth, CrawlerOptions options)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            throw new InvalidCrawlRequestException("url is required.");
+        }
+
+        var parsedUrl = UrlNormalizer.Normalize(url)
+            ?? throw new InvalidCrawlRequestException("url must be an absolute http or https URL.");
+
+        if (InternalNetwork.IsInternalHost(parsedUrl))
+        {
+            throw new InvalidCrawlRequestException("url must not point to localhost or a private network.");
+        }
+
+        var depth = maxDepth ?? options.DefaultMaxDepth;
+        if (depth < 0 || depth > options.MaxAllowedDepth)
+        {
+            throw new InvalidCrawlRequestException($"maxDepth must be between 0 and {options.MaxAllowedDepth}.");
+        }
+
+        return (parsedUrl, depth);
+    }
+}

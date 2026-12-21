@@ -24,6 +24,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Crawler.Core\Crawler.Core.csproj" />
     <ProjectReference Include="..\..\src\Crawler.Infrastructure\Crawler.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Api\Crawler.Api.csproj" />
   </ItemGroup>
 
 </Project>
