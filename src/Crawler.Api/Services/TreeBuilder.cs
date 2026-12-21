@@ -19,7 +19,7 @@ public static class TreeBuilder
             linksByPage[page.Id].ToList(), []));
 
         TreeNode? root = null;
-        foreach (var page in pages)
+        foreach (var page in pages.OrderBy(page => page.Id)) // the same order of children on every refresh
         {
             if (page.DiscoveredFromPageId is { } parentId)
             {

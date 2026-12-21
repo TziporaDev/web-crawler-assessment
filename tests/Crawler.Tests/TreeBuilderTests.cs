@@ -55,4 +55,13 @@ public class TreeBuilderTests
 
     [Fact]
     public void No_pages_yet_gives_no_tree() => Assert.Null(TreeBuilder.Build([], []));
+
+    [Fact]
+    public void Children_are_ordered_by_page_id()
+    {
+        var root = TreeBuilder.Build(
+            [NewPage(4, "d", 1, 1m), NewPage(2, "b", 1, 1m), NewPage(1, "a", null, 1m), NewPage(3, "c", 1, 1m)], [])!;
+
+        Assert.Equal(["b", "c", "d"], root.Children.Select(child => child.Url));
+    }
 }
