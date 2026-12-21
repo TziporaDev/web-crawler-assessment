@@ -43,4 +43,18 @@ public class UrlNormalizerTests
     [InlineData("/about")]
     public void Rejects_a_start_url_that_is_not_absolute(string url) =>
         Assert.Null(UrlNormalizer.Normalize(url));
+
+    // The table in docs/DESIGN.md, section 7c.
+    [Theory]
+    [InlineData("/about", "https://example.com/about")]
+    [InlineData("post-1", "https://example.com/blog/post-1")]
+    [InlineData("../contact", "https://example.com/contact")]
+    [InlineData("/about#team", "https://example.com/about")]
+    [InlineData("HTTPS://Example.COM/About/", "https://example.com/About")]
+    [InlineData("https://example.com:443/", "https://example.com/")]
+    [InlineData("mailto:a@example.com", null)]
+    [InlineData("tel:123", null)]
+    [InlineData("javascript:void(0)", null)]
+    public void Follows_the_design_table(string link, string? expected) =>
+        Assert.Equal(expected, UrlNormalizer.Normalize(link, new Uri("https://example.com/blog/"))?.AbsoluteUri);
 }

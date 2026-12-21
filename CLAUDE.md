@@ -17,3 +17,10 @@ Context: I'm a backend engineer (Java/Spring background) doing a 4.5-hour assess
 
 ## Explaining
 - After writing a file, give me 2-3 short sentences on what it does, comparing to Spring Boot when useful.
+
+## Project-wide rules (apply in every step)
+- Every table has CreatedAt and UpdatedAt (UTC), set automatically by an EF Core SaveChanges interceptor.
+- Structured logs: every log line about a job has jobId in the log scope (and messageId in the worker). Use the event names in docs/DESIGN.md section 6c.
+- Metrics with System.Diagnostics.Metrics + OpenTelemetry, exposed at /metrics (see docs/DESIGN.md 6c).
+- Errors: use our exception classes from docs/DESIGN.md 6d, and one global IExceptionHandler that returns ProblemDetails with jobId and traceId (like Spring's @ControllerAdvice). Never return stack traces to the client.
+- Configuration: no hard-coded limits, timeouts, topics or connection strings. Use IOptions<T> classes from appsettings.json, overridable by environment variables (see docs/DESIGN.md 6e). Validate options on startup. No real secrets in the repo; a throwaway local dev default with an environment-variable override is OK.

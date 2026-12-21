@@ -3,24 +3,28 @@
 ## 1. Architecture
 
 ```mermaid
-flowchart LR
-    UI["React UI<br/>(Start / Job Details / History)"]
-    API["Crawl API<br/>ASP.NET Core 8<br/>/health"]
+flowchart TB
+    UI["React UI<br/>Start Crawl · Job Details · History"]
+    API["Crawl API<br/>ASP.NET Core 8 · /health"]
+    DB[("SQL Server<br/>Jobs · Pages · Edges")]
     K[("Kafka<br/>topic: crawl-jobs")]
-    DLQ[("Kafka<br/>topic: crawl-jobs-dlq")]
-    W["Crawl Worker<br/>.NET 8 BackgroundService<br/>/health"]
-    DB[("SQL Server<br/>Jobs / Pages / Edges")]
+    W["Crawl Worker<br/>.NET 8 BackgroundService · /health"]
     WEB(("Target website"))
+    DLQ[("Kafka<br/>topic: crawl-jobs-dlq")]
 
-    UI -- "POST /api/jobs<br/>GET /api/jobs/{id}<br/>GET /api/jobs/{id}/tree<br/>GET /api/jobs?page=" --> API
-    API -- "1. insert Job (Pending)" --> DB
-    API -- "2. publish CrawlJobRequested" --> K
-    K -- "3. consume" --> W
-    W -- "4. HTTP GET pages" --> WEB
-    W -- "5. upsert Pages / Edges,<br/>update progress + status" --> DB
-    W -- "poison / retries exhausted" --> DLQ
-    API -- "read status / tree / history" --> DB
+    UI -- "① POST /api/jobs {url, maxDepth}" --> API
+    API -- "② ONE transaction: INSERT Job (Pending) + INSERT OutboxMessage" --> DB
+    API -. "③ 202 Accepted {jobId} (returned immediately)" .-> UI
+    DB -- "④ Outbox publisher (API background service) reads unsent rows" --> K
+    K -- "⑤ consume" --> W
+    W -- "⑥ HTTP GET pages (timeout + retries)" --> WEB
+    W -- "⑦ Running → upsert Pages / Edges + progress → Completed" --> DB
+    W -. "poison message / retries exhausted" .-> DLQ
+    UI -- "⑧ every 2s: GET /api/jobs/{jobId}<br/>⑨ when Completed: GET /api/jobs/{jobId}/tree" --> API
+    API -- "read status · tree · history" --> DB
 ```
+
+**Numbered flow:** ① the UI sends the URL → ② the API saves the Pending job **and** an outbox message **in one transaction** → ③ **returns the jobId to the UI immediately** → ④ the outbox publisher sends the message to Kafka and marks it sent → ⑤ the worker consumes the message → ⑥ fetches the pages → ⑦ saves pages, edges and progress, and marks the job Completed → ⑧ the UI polls the status with the jobId → ⑨ when Completed, the UI loads the tree.
 
 **Projects**
 | Project | Responsibility |
@@ -46,9 +50,12 @@ sequenceDiagram
     U->>UI: enter URL, click Start Crawl
     UI->>API: POST /api/jobs {url, maxDepth}
     API->>API: validate URL (http/https, absolute)
-    API->>DB: INSERT Job (status=Pending)
-    API->>K: publish {jobId, url, maxDepth} key=jobId
+    API->>DB: BEGIN TRAN · INSERT Job (Pending) · INSERT OutboxMessage · COMMIT
     API-->>UI: 202 {jobId}
+    Note over API,K: Outbox publisher (background service in the API), every 1s
+    API->>DB: SELECT unsent OutboxMessages
+    API->>K: publish {jobId, url, maxDepth} key=jobId
+    API->>DB: UPDATE OutboxMessage SET SentAt = now
     UI->>UI: navigate to /jobs/{jobId}
     K->>W: deliver message
     W->>DB: status=Running, StartedAt
@@ -74,9 +81,9 @@ sequenceDiagram
 | 1 | User | Enters `https://example.com`, clicks Start Crawl | – |
 | 2 | React | `POST /api/jobs { url, maxDepth: 2 }` | HTTP request |
 | 3 | API | Validates the URL (absolute, http/https). Invalid -> 400 | – |
-| 4 | API | Inserts a Job with `Status = Pending` | DB: Jobs |
-| 5 | API | Publishes the message, key = jobId | Kafka: `crawl-jobs` |
-| 6 | API | Returns `202 { jobId }` immediately | HTTP response |
+| 4 | API | **One transaction:** inserts the Job (`Status = Pending`) and an OutboxMessage | DB: Jobs + OutboxMessages |
+| 5 | API | Returns `202 { jobId }` immediately | HTTP response |
+| 6 | Outbox publisher | Every 1s: reads unsent outbox rows, publishes them (key = jobId), sets `SentAt` | Kafka: `crawl-jobs` |
 | 7 | React | Navigates to Job Details, polls every 2s | – |
 | 8 | Worker | Consumes the message. Job already finished -> skip (idempotency) | – |
 | 9 | Worker | `Status = Running`, `StartedAt` | DB: Jobs |
@@ -136,6 +143,10 @@ erDiagram
         datetime2 CompletedAt
         nvarchar FailureReason
         int PagesCrawled
+        int PagesFailed
+        nvarchar LeaseOwner
+        datetime2 LeaseUntil
+        datetime2 UpdatedAt
     }
     PAGES {
         bigint Id PK
@@ -151,21 +162,56 @@ erDiagram
         int InternalLinks
         decimal DomainLinkRatio
         nvarchar Error
+        int FetchDurationMs
+        datetime2 CreatedAt
+        datetime2 UpdatedAt
+    }
+    JOBS ||--o{ OUTBOX_MESSAGES : "published by"
+    OUTBOX_MESSAGES {
+        bigint Id PK
+        uniqueidentifier MessageId
+        uniqueidentifier JobId
+        nvarchar Topic
+        nvarchar Payload
+        datetime2 CreatedAt
+        datetime2 SentAt
+        int Attempts
+        nvarchar LastError
+        datetime2 UpdatedAt
     }
     EDGES {
         uniqueidentifier JobId PK
         bigint ParentPageId PK
         bigint ChildPageId PK
+        datetime2 CreatedAt
+        datetime2 UpdatedAt
     }
 ```
 
 **Indexes (performance)**
 | Index | Why |
 |---|---|
+| `IX_Jobs_CompletedAt` | Retention cleanup finds expired jobs |
+| `IX_Jobs_Status_LeaseUntil (Status, LeaseUntil)` | Finds jobs whose worker died (lease expired) |
 | `IX_Jobs_CreatedAt (CreatedAt DESC)` | History: most recent first + paging (`OFFSET/FETCH`) |
 | `UX_Pages_JobId_UrlHash (JobId, UrlHash)` UNIQUE | Idempotency + de-dup. Hash (SHA-256) because SQL Server index keys are limited to 1700 bytes and URLs can be longer |
 | `PK_Edges (JobId, ParentPageId, ChildPageId)` | Idempotency: the same edge cannot be inserted twice |
-| `IX_Pages_JobId_Depth` | Building the tree for one job |
+| `IX_Pages_JobId` INCLUDE (NormalizedUrl, Depth, DomainLinkRatio, DiscoveredFromPageId) | Covering index: builds the tree for one job without touching the table |
+| `UX_OutboxMessages_MessageId` UNIQUE | No duplicate message rows |
+| `IX_OutboxMessages_SentAt` (filtered: `SentAt IS NULL`) | The publisher finds unsent messages fast |
+
+**Index column order rule:** equality columns first (`WHERE JobId = @x AND Status = @y`), then the range / ORDER BY column last (`CreatedAt`, `LeaseUntil`). A date used for sorting or ranges goes at the end, otherwise the index can't be used for the equality filter.
+
+Checked against our queries:
+| Query | Index | Order OK? |
+|---|---|---|
+| History: `ORDER BY CreatedAt DESC` (no filter) | `(CreatedAt DESC)` | yes – only a sort column |
+| History per user (future): `WHERE UserId = @u ORDER BY CreatedAt DESC` | `(UserId, CreatedAt DESC)` | yes – equality, then sort |
+| Is this URL already in the job? `WHERE JobId = @j AND UrlHash = @h` | `(JobId, UrlHash)` UNIQUE | yes – two equalities |
+| Tree: `WHERE JobId = @j` | `(JobId) INCLUDE (...)` | yes |
+| Outbox: `WHERE SentAt IS NULL ORDER BY CreatedAt` | filtered `(CreatedAt) WHERE SentAt IS NULL` | yes – filter in the index, sort column |
+| Stuck jobs: `WHERE Status = 'Running' AND LeaseUntil < @now` | `(Status, LeaseUntil)` | yes – equality, then range |
+| Retention: `WHERE CompletedAt < @cutoff` | `(CompletedAt)` | yes – only a range |
 
 **Tree vs graph:** links form a graph (A→B and B→A). The tree uses `DiscoveredFromPageId` (the first parent that found the page in BFS), so there are no cycles. `Edges` keeps all links.
 
@@ -192,11 +238,49 @@ erDiagram
 
 **Delivery:** manual offset commit **after** processing = at-least-once.
 
+## 4b. Creating a job: the transactional outbox
+
+Why: saving the job and publishing to Kafka are two different systems. Without an outbox, if the DB insert succeeds and Kafka is down, the job stays `Pending` forever.
+
+1. `POST /api/jobs` validates the request.
+2. **One SQL transaction:** `INSERT Jobs` (Pending) + `INSERT OutboxMessages` (payload = the Kafka message). Both are saved, or neither.
+3. The API returns `202 { jobId }` immediately.
+4. `OutboxPublisher` (a `BackgroundService` inside the API) polls every 1s for rows with `SentAt IS NULL`, publishes them to `crawl-jobs`, then sets `SentAt`.
+5. If Kafka is down, the row stays unsent and is retried on the next poll.
+6. If the publisher crashes after publishing but before `SentAt`, the message is sent twice. That is safe because the worker is idempotent (at-least-once end to end).
+
 ## 5. Idempotency
 - Job already `Completed` / `Failed` / `Canceled` -> skip the message, commit.
 - Pages: upsert by unique `(JobId, UrlHash)`.
 - Edges: insert-if-not-exists by primary key `(JobId, ParentPageId, ChildPageId)`.
 - Same message delivered twice -> same rows, no duplicates. Worker crash mid-job -> message is redelivered, crawl restarts, upserts skip existing rows.
+
+## 5b. Same Kafka message delivered again while it is still being processed
+
+**How it happens:** the worker is still crawling, but it doesn't commit the offset in time (for example the crawl takes longer than `max.poll.interval.ms`, or the consumer group rebalances). Kafka gives the **same message** to a worker again, so the same job can start again, even while the first run is still in the middle.
+
+**What must NOT happen:** a crash because the second run inserts rows that already exist, or two workers crawling the same job at the same time.
+
+**1. Job lease (compare-and-set, only one worker owns a job):**
+```sql
+UPDATE Jobs
+SET Status = 'Running', LeaseOwner = @workerId, LeaseUntil = @now + 2 min,
+    StartedAt = COALESCE(StartedAt, @now), UpdatedAt = @now
+WHERE Id = @jobId
+  AND (Status = 'Pending' OR (Status = 'Running' AND LeaseUntil < @now))
+```
+- 1 row updated → this worker owns the job and starts (or resumes) it.
+- 0 rows → another worker is running it (lease still valid) or it already finished → log `DuplicateDeliverySkipped`, commit the offset, done.
+- While crawling, the owner renews `LeaseUntil` every 30s (heartbeat). If the worker dies, the lease expires and a redelivered message can take over.
+
+**2. Every write is safe to repeat (no crash on duplicate rows):**
+- Pages: `INSERT ... WHERE NOT EXISTS` on `(JobId, UrlHash)`; if two inserts race, the unique-key violation (SQL errors 2601 / 2627) is caught and treated as "already saved", not as a failure.
+- Edges: same pattern on the primary key.
+- Counters (`PagesCrawled`) are recalculated from the Pages table at the end, not only incremented, so a retry can't double-count.
+
+**3. Resume instead of restart:** pages already in the table with `IsCrawled = 1` are not fetched again; the BFS frontier is rebuilt from the table.
+
+**4. Kafka settings:** `max.poll.interval.ms` is set above the maximum job time, and a job has its own time limit, so normal jobs never trigger a rebalance.
 
 ## 6. Retries and DLQ
 | Failure | Transient? | Handling |
@@ -206,6 +290,110 @@ erDiagram
 | SQL transient error (deadlock, timeout) | Yes | EF Core retry on failure |
 | Invalid JSON / unknown schema | No (poison) | Straight to DLQ |
 | Job processing fails after 3 attempts | – | DLQ + job `Failed` with FailureReason |
+
+## 6b. Audit columns
+Every table has `CreatedAt` and `UpdatedAt` (UTC, `datetime2`). They are set automatically in one place: an EF Core `SaveChanges` interceptor, so no code can forget them.
+
+## 6c. Observability: tracking any job, message or failure
+
+**Correlation:** every log line, metric and message carries the `jobId`.
+| Where | How |
+|---|---|
+| API request | `jobId` and `traceId` added to the log scope; returned in error responses |
+| Outbox → Kafka | `jobId` = message key; headers `correlationId`, `messageId`, `attempt` |
+| Worker | `using (logger.BeginScope({ jobId, messageId }))` → every log line inside has them |
+
+**Structured logs** (JSON console, ready for Kibana / Seq). Key events, each with `jobId`:
+| Event | Level | Extra fields |
+|---|---|---|
+| `JobCreated` | Information | url, maxDepth |
+| `OutboxMessagePublished` / `OutboxPublishFailed` | Info / Warning | messageId, attempt, error |
+| `JobStarted` | Information | messageId, attempt |
+| `PageCrawled` | Debug | url, depth, statusCode, durationMs, links, ratio |
+| `PageFetchFailed` | Warning | url, statusCode, attempt, transient (true/false) |
+| `JobCompleted` | Information | pagesCrawled, pagesFailed, durationMs, limitReached |
+| `JobFailed` | Error | reason, exception |
+| `MessageSentToDlq` | Error | messageId, attempts, error |
+
+**Metrics** (`System.Diagnostics.Metrics` + OpenTelemetry, exposed at `/metrics` in Prometheus format):
+| Metric | Type | Tags |
+|---|---|---|
+| `crawler_jobs_created_total` | Counter | – |
+| `crawler_jobs_finished_total` | Counter | status (Completed / Failed) |
+| `crawler_job_duration_seconds` | Histogram | status |
+| `crawler_pages_crawled_total` | Counter | result (ok / error) |
+| `crawler_page_fetch_duration_ms` | Histogram | statusCode |
+| `crawler_fetch_retries_total` | Counter | reason |
+| `crawler_dlq_messages_total` | Counter | reason |
+| `crawler_outbox_pending` | Gauge | – |
+
+**Per-job statistics** in `GET /api/jobs/{id}`: pagesCrawled, pagesFailed, durationMs, averageRatio, limitReached.
+
+**Health:** `/health` checks SQL Server and Kafka (not only "process is up").
+
+## 6d. Error handling
+
+**Our exception classes** (in `Crawler.Core`):
+| Exception | Meaning | HTTP / worker behavior |
+|---|---|---|
+| `CrawlerException` (base) | All our errors | – |
+| `InvalidCrawlRequestException` | Bad URL / maxDepth | 400 |
+| `JobNotFoundException` | Unknown jobId | 404 |
+| `TransientFetchException` | Timeout, 5xx, 429, network | Retry with backoff |
+| `PermanentFetchException` | 404, 403, not HTML | Save page with error, continue |
+| `PoisonMessageException` | Message can't be parsed / invalid | Straight to DLQ |
+
+**Global handler** (the .NET equivalent of Spring's `@ControllerAdvice`): one `IExceptionHandler` registered with `app.UseExceptionHandler()`. It maps our exceptions to **ProblemDetails** (RFC 7807) responses:
+```json
+{ "type": "https://httpstatuses.io/404", "title": "Job not found", "status": 404,
+  "detail": "Job 3f2a... does not exist", "jobId": "3f2a...", "traceId": "00-abc..." }
+```
+Unexpected exceptions → 500 with a generic message (no stack trace to the client), full details in the log with the `traceId`.
+
+## 6e. Configuration (per-request vs. system settings)
+
+**Per request (stored on the Job):** `url` and `maxDepth`. The user chooses them in `POST /api/jobs`, so they are saved on the job: the worker reads them, the UI shows them, and we know later what each job was asked to do.
+
+**System settings (never hard-coded):** strongly typed options classes (`IOptions<CrawlerOptions>`, like Spring's `@ConfigurationProperties`), read from `appsettings.json` and overridden by **environment variables**, which CI/CD and docker-compose inject per environment.
+
+| Setting | Default | Environment variable |
+|---|---|---|
+| Default maxDepth (when the request has none) | 2 | `Crawler__DefaultMaxDepth` |
+| Max allowed maxDepth (validation) | 5 | `Crawler__MaxAllowedDepth` |
+| Max pages per job | 200 | `Crawler__MaxPagesPerJob` |
+| HTTP timeout | 10s | `Crawler__HttpTimeoutSeconds` |
+| HTTP retries | 3 | `Crawler__HttpRetryCount` |
+| Max page size | 2 MB | `Crawler__MaxPageSizeBytes` |
+| Message processing attempts before DLQ | 3 | `Kafka__MaxProcessingAttempts` |
+| Kafka bootstrap servers | `kafka:29092` inside Docker, `localhost:9092` from the host | `Kafka__BootstrapServers` |
+| Topics | crawl-jobs / crawl-jobs-dlq | `Kafka__Topic`, `Kafka__DlqTopic` |
+| Outbox poll interval | 1s | `Outbox__PollIntervalSeconds` |
+| SQL connection string | – | `ConnectionStrings__Crawler` |
+| SQL password | local dev default in compose: `${MSSQL_SA_PASSWORD:-<dev default>}` | `MSSQL_SA_PASSWORD` (from `.env` or a CI secret in real environments) |
+
+Rules: no real secrets in the repo (the local SQL password is a throwaway dev default, overridable by an environment variable, so `docker compose up` works with one command); every value has a safe default for local runs; options are validated on startup (`ValidateOnStart`), so a bad value fails fast.
+
+## 6e-2. Environments and secrets (future – not implemented)
+The assessment runs locally with Docker Compose only. In a real deployment:
+
+| | Local (this repo) | Dev | Prod |
+|---|---|---|---|
+| Runs on | Docker Compose | Kubernetes (namespace `crawler-dev`) | Kubernetes (namespace `crawler-prod`) |
+| Non-secret settings (6e) | `appsettings.json` + compose env | ConfigMap per environment (Helm values-dev.yaml) | ConfigMap per environment (Helm values-prod.yaml) |
+| SQL password / connection string | throwaway dev default | Kubernetes Secret, injected as an environment variable | Kubernetes Secret (from Azure Key Vault via CSI driver / External Secrets) |
+| Where the secret value lives | `.env` (git-ignored) | CI/CD secret store (GitHub Actions secrets / Azure DevOps library) | Key Vault, never in git or in CI logs |
+| Deployed by | `docker compose up` | CI/CD pipeline on merge to `main` | CI/CD pipeline with manual approval |
+
+Principles: the same Docker image runs in every environment; only configuration and secrets change. Secrets are never committed, printed in logs, or baked into images.
+
+## 6f. Data retention
+Pages and Edges grow fast (up to 200 pages per job), so old data is deleted:
+- A `RetentionCleanupService` (BackgroundService) runs once a day and deletes jobs completed more than `Retention__Days` days ago (default 30).
+- Foreign keys from Jobs use `ON DELETE CASCADE` (Jobs → Pages, Jobs → Edges, Jobs → OutboxMessages). Pages → Edges uses `NO ACTION`, because SQL Server rejects two cascade paths to the same table.
+- Deletes run in batches of 1,000 to avoid long locks.
+- Index `IX_Jobs_CompletedAt` finds expired jobs fast.
+
+Status: documented; implemented only if time allows (see README "What I would do next").
 
 ## 7a. API
 
@@ -252,7 +440,7 @@ Every screen has a loading state and an error message.
 |---|---|
 | Invalid URL, non-http(s) scheme | 400 Bad Request |
 | maxDepth < 0 or > 5 | 400 Bad Request |
-| Start URL unreachable | Job `Failed`, FailureReason |
+| Start URL unreachable, or returns 404 / 403 | Job `Failed`, FailureReason (e.g. "Start page returned 404") |
 | Start URL is not HTML | Job `Completed`, 1 page, ratio 0 |
 | Relative links `/a`, `../b`, `c` | Resolved against the page URL |
 | `#fragment` | Removed in normalization |
@@ -265,4 +453,7 @@ Every screen has a loading state and an error message.
 | 200 pages reached | Stop, job `Completed`, note "page limit reached" |
 | Redirect to another host | Not followed further (outside the start domain) |
 | Duplicate Kafka message | Idempotent upserts, no duplicates |
-| Kafka down when creating a job | Job stays `Pending`. With more time: transactional outbox |
+| Same message redelivered while the first run is still crawling | Job lease: the second run sees a valid lease and skips; unique-key violations are treated as "already saved" (section 5b) |
+| Worker crashes mid-job | Lease expires after 2 min; the redelivered message takes over and resumes from the saved pages |
+| Kafka down when creating a job | Job and outbox row are saved anyway; the publisher retries until Kafka is back (transactional outbox) |
+| Publisher sends, then crashes before `SentAt` | Message is sent again → the worker is idempotent, no duplicates |
