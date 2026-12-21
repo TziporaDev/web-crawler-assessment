@@ -1,8 +1,12 @@
 # Build context is the repository root (see docker-compose.yml).
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
-# Trust the TLS-inspecting proxy CA before any network access (NuGet).
-COPY netfree-ca.pem /usr/local/share/ca-certificates/netfree-ca.crt
-RUN update-ca-certificates
+# Trust extra CA certificates before any network access (NuGet), for example the CA of a TLS-inspecting
+# proxy: every *.crt / *.pem file in certs/. With only certs/.gitkeep (no proxy) nothing changes.
+COPY certs/ /tmp/extra-certs/
+RUN for cert in /tmp/extra-certs/*.crt /tmp/extra-certs/*.pem; do \
+      if [ -f "$cert" ]; then name=$(basename "$cert"); cp "$cert" "/usr/local/share/ca-certificates/extra-${name%.*}.crt"; fi; \
+    done; \
+    update-ca-certificates && rm -rf /tmp/extra-certs
 WORKDIR /repo
 
 # Copy only the project files first, so restore is cached until a dependency changes.
@@ -16,8 +20,12 @@ COPY src/ src/
 RUN dotnet publish src/Crawler.Api/Crawler.Api.csproj -c Release -o /app --no-restore
 
 FROM mcr.microsoft.com/dotnet/aspnet:8.0
-COPY netfree-ca.pem /usr/local/share/ca-certificates/netfree-ca.crt
-RUN update-ca-certificates
+# The same certificates, so the running service can call HTTPS sites through the proxy too.
+COPY certs/ /tmp/extra-certs/
+RUN for cert in /tmp/extra-certs/*.crt /tmp/extra-certs/*.pem; do \
+      if [ -f "$cert" ]; then name=$(basename "$cert"); cp "$cert" "/usr/local/share/ca-certificates/extra-${name%.*}.crt"; fi; \
+    done; \
+    update-ca-certificates && rm -rf /tmp/extra-certs
 WORKDIR /app
 COPY --from=build /app .
 USER $APP_UID

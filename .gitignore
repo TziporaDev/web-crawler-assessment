@@ -23,3 +23,7 @@ README-NOTES.md
 
 *.pdf
 README-NOTES.md
+
+# Extra CA certificates for the Docker builds, for example from a TLS-inspecting proxy
+certs/*
+!certs/.gitkeep
