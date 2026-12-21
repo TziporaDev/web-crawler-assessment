@@ -217,6 +217,8 @@ The offset is committed only after the job is finished or the DLQ write succeeds
 - The same URL submitted twice creates two independent jobs.
 - The same link twice on one page counts once; a URL found on several pages is crawled once, with an edge from every parent.
 - Limits (configurable): 200 pages per job, 10s HTTP timeout, 3 retries, 2 MB per page, 10 minutes per job.
+- The page limit (`Crawler__MaxPagesPerJob`, default 200) counts attempts, not successes: failed pages count too, because each one cost an HTTP request.
+- A page that redirects to a page that was already crawled is saved as a failed page ("redirected to a page that was already crawled"). It uses one place in the limit, and the target page is not crawled twice.
 
 ## What I implemented first (and why)
 
