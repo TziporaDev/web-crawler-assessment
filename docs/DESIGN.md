@@ -296,7 +296,7 @@ Why: saving the job and publishing to Kafka are two different systems. Without a
 **1. Job lease (compare-and-set, only one worker owns a job):**
 ```sql
 UPDATE Jobs
-SET Status = 'Running', LeaseOwner = @workerId, LeaseUntil = @now + 2 min,
+SET Status = 'Running', LeaseOwner = @workerId, LeaseUntil = @now + 30 sec,
     StartedAt = COALESCE(StartedAt, @now), UpdatedAt = @now
 WHERE Id = @jobId
   AND (Status = 'Pending' OR (Status = 'Running' AND LeaseUntil < @now))
@@ -465,7 +465,7 @@ Status: documented; implemented only if time allows (see README "What I would do
 - Link extraction: `<a href>` only, unique per page, invalid hrefs skipped.
 
 **Integration test – recommended by the spec (keep, do not cut):** uses SQLite in-memory (or the compose SQL Server), not EF InMemory, because EF InMemory ignores unique indexes.
-- `CrawlEngine` with a fake `IPageFetcher` that serves local HTML fixtures (`tests/fixtures/site/*.html`), and the real repositories on a test database (or EF Core in-memory).
+- `CrawlEngine` with a fake `IPageFetcher` that serves local HTML fixtures (`tests/fixtures/site/*.html`), and the real repositories on a test database.
 - Asserts: the right pages and edges, depth limit respected, max-pages limit respected, cycles crawled once, the ratio of each page, Completed status.
 - **Idempotency test:** make the crawl fail after N pages, run it again, and check there are no duplicate Pages or Edges rows and the result equals a clean run.
 
@@ -541,6 +541,6 @@ Every screen has a loading state and an error message.
 | **SSRF via DNS:** a public host name that resolves to a private IP, or a redirect to one | Worker: resolves the IP and checks it **before connecting** (custom `ConnectCallback`), and again after every redirect; blocked pages are saved with an error |
 | Duplicate Kafka message | Idempotent upserts, no duplicates |
 | Same message redelivered while the first run is still crawling | Job lease: the second run sees a valid lease and skips; unique-key violations are treated as "already saved" (section 5b) |
-| Worker crashes mid-job | Lease expires after 2 min; the redelivered message takes over and resumes from the saved pages |
+| Worker crashes mid-job | Lease expires after 30 s; the redelivered message takes over and resumes from the saved pages |
 | Kafka down when creating a job | Job and outbox row are saved anyway; the publisher retries until Kafka is back (transactional outbox) |
 | Publisher sends, then crashes before `SentAt` | Message is sent again → the worker is idempotent, no duplicates |
