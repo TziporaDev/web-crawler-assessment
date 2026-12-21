@@ -42,6 +42,15 @@ public class CrawlerExceptionsTests
     }
 
     [Fact]
+    public void Both_fetch_errors_share_one_base_class_with_the_status_code()
+    {
+        FetchException[] errors =
+            [new PermanentFetchException("returned 404", 404), new TransientFetchException("timed out"), new NotHtmlException("image/png", 200)];
+
+        Assert.Equal([404, null, 200], errors.Select(error => error.StatusCode));
+    }
+
+    [Fact]
     public void All_exceptions_in_core_extend_the_base_class() =>
         Assert.All(
             typeof(CrawlerException).Assembly.GetExportedTypes().Where(type => type.IsAssignableTo(typeof(Exception))),

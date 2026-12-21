@@ -15,20 +15,24 @@ public class JobNotFoundException(Guid jobId) : CrawlerException($"Job {jobId} d
     public Guid JobId { get; } = jobId;
 }
 
-/// <summary>Timeout, 5xx, 429 or network error. Worker: retry with backoff.</summary>
+/// <summary>
+/// Base class of the errors of one page download. The message continues the word "Page" ("returned 404").
+/// The worker catches this type: every kind of fetch error is saved on the page in the same way.
+/// </summary>
 /// <param name="statusCode">Null when there was no HTTP response (timeout, network error).</param>
-public class TransientFetchException(string message, int? statusCode = null, Exception? innerException = null)
+public abstract class FetchException(string message, int? statusCode = null, Exception? innerException = null)
     : CrawlerException(message, innerException)
 {
     public int? StatusCode { get; } = statusCode;
 }
 
+/// <summary>Timeout, 5xx, 429 or network error. The fetcher retries with backoff; this is the error after the last retry.</summary>
+public class TransientFetchException(string message, int? statusCode = null, Exception? innerException = null)
+    : FetchException(message, statusCode, innerException);
+
 /// <summary>404, 403 or a blocked address. Worker: save the page with an error and continue.</summary>
 public class PermanentFetchException(string message, int? statusCode = null)
-    : CrawlerException(message)
-{
-    public int? StatusCode { get; } = statusCode;
-}
+    : FetchException(message, statusCode);
 
 /// <summary>The message can't be parsed or is invalid. Worker: straight to the DLQ.</summary>
 public class PoisonMessageException(string message, Exception? innerException = null)

@@ -78,7 +78,14 @@ public class CrawlEngine(
                 }
             }
 
-            _ = page.IsCrawled ? crawled++ : failed++;
+            if (page.IsCrawled)
+            {
+                crawled++;
+            }
+            else
+            {
+                failed++;
+            }
             await jobs.UpdateProgressAsync(job.Id, job.LeaseOwner!, crawled, failed, cancellationToken);
 
             if (page is { DiscoveredFromPageId: null, IsCrawled: false })
@@ -111,11 +118,7 @@ public class CrawlEngine(
             SetCrawled(page, exception.StatusCode, new DomainLinkRatio(0, 0));
             page.Error = exception.Message;
         }
-        catch (PermanentFetchException exception)
-        {
-            (page.HttpStatus, page.Error) = (exception.StatusCode, exception.Message);
-        }
-        catch (TransientFetchException exception)
+        catch (FetchException exception) // permanent or transient (after the retries): the same result
         {
             (page.HttpStatus, page.Error) = (exception.StatusCode, exception.Message);
         }

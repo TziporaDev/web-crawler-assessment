@@ -386,7 +386,8 @@ Every table has `CreatedAt` and `UpdatedAt` (UTC, `datetime2`). They are set aut
 | `CrawlerException` (base) | All our errors | – |
 | `InvalidCrawlRequestException` | Bad URL / maxDepth | 400 |
 | `JobNotFoundException` | Unknown jobId | 404 |
-| `TransientFetchException` | Timeout, 5xx, 429, network | Retry with backoff |
+| `FetchException` (abstract base of the two below, has `StatusCode`) | Any failed page download | The engine catches this one type: save the page with the error, continue |
+| `TransientFetchException` | Timeout, 5xx, 429, network | The fetcher retries with backoff; after the last retry it is a page error |
 | `PermanentFetchException` | 404, 403, not HTML | Save page with error, continue |
 | `PoisonMessageException` | Message can't be parsed / invalid | Straight to DLQ |
 
