@@ -1,0 +1,70 @@
+using Crawler.Core.Entities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+
+namespace Crawler.Infrastructure.Persistence;
+
+public class CrawlerDbContext(DbContextOptions<CrawlerDbContext> options) : DbContext(options)
+{
+    public DbSet<Job> Jobs => Set<Job>();
+    public DbSet<Page> Pages => Set<Page>();
+    public DbSet<Edge> Edges => Set<Edge>();
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+
+    protected override void ConfigureConventions(ModelConfigurationBuilder configuration) =>
+        configuration.Properties<DateTime>().HaveConversion<UtcConverter>();
+
+    // Tables and indexes: docs/DESIGN.md section 3.
+    protected override void OnModelCreating(ModelBuilder model)
+    {
+        model.Entity<Job>(job =>
+        {
+            job.Property(j => j.StartHost).HasMaxLength(255);
+            job.Property(j => j.Status).HasConversion<string>().HasMaxLength(20);
+            job.Property(j => j.LeaseOwner).HasMaxLength(200);
+
+            job.HasIndex(j => j.CreatedAt).IsDescending();
+            job.HasIndex(j => j.CompletedAt);
+            job.HasIndex(j => new { j.Status, j.LeaseUntil });
+        });
+
+        model.Entity<Page>(page =>
+        {
+            page.Property(p => p.UrlHash).HasColumnType("binary(32)");
+            page.Property(p => p.DomainLinkRatio).HasPrecision(5, 4); // 0.0000 - 1.0000
+
+            page.HasIndex(p => new { p.JobId, p.UrlHash }).IsUnique().HasDatabaseName("UX_Pages_JobId_UrlHash");
+            page.HasIndex(p => p.JobId)
+                .IncludeProperties(p => new { p.NormalizedUrl, p.Depth, p.DomainLinkRatio, p.DiscoveredFromPageId });
+
+            page.HasOne<Job>().WithMany().HasForeignKey(p => p.JobId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        model.Entity<Edge>(edge =>
+        {
+            edge.HasKey(e => new { e.JobId, e.ParentPageId, e.ChildPageId });
+
+            edge.HasOne<Job>().WithMany().HasForeignKey(e => e.JobId).OnDelete(DeleteBehavior.Cascade);
+            // SQL Server rejects two cascade paths to one table, so only Jobs cascades.
+            edge.HasOne<Page>().WithMany().HasForeignKey(e => e.ParentPageId).OnDelete(DeleteBehavior.NoAction);
+            edge.HasOne<Page>().WithMany().HasForeignKey(e => e.ChildPageId).OnDelete(DeleteBehavior.NoAction);
+        });
+
+        model.Entity<OutboxMessage>(message =>
+        {
+            message.Property(m => m.Topic).HasMaxLength(249); // Kafka's limit
+
+            message.HasIndex(m => m.MessageId).IsUnique().HasDatabaseName("UX_OutboxMessages_MessageId");
+            message.HasIndex(m => m.CreatedAt)
+                .HasFilter("[SentAt] IS NULL")
+                .HasDatabaseName("IX_OutboxMessages_SentAt");
+
+            message.HasOne<Job>().WithMany().HasForeignKey(m => m.JobId).OnDelete(DeleteBehavior.Cascade);
+        });
+    }
+
+    /// <summary>datetime2 has no time zone, so mark values as UTC when reading (JSON then ends with "Z").</summary>
+    private class UtcConverter() : ValueConverter<DateTime, DateTime>(
+        value => value,
+        value => DateTime.SpecifyKind(value, DateTimeKind.Utc));
+}

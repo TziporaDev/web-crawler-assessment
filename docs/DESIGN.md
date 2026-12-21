@@ -26,6 +26,8 @@ flowchart TB
 
 **Numbered flow:** ① the UI sends the URL → ② the API saves the Pending job **and** an outbox message **in one transaction** → ③ **returns the jobId to the UI immediately** → ④ the outbox publisher sends the message to Kafka and marks it sent → ⑤ the worker consumes the message → ⑥ fetches the pages → ⑦ saves pages, edges and progress, and marks the job Completed → ⑧ the UI polls the status with the jobId → ⑨ when Completed, the UI loads the tree.
 
+**Migrations:** only the API applies EF Core migrations on startup (EF Core 8 has no migration lock); compose starts the worker after the API is healthy.
+
 **Projects**
 | Project | Responsibility |
 |---|---|
@@ -191,6 +193,7 @@ erDiagram
 **Indexes (performance)**
 | Index | Why |
 |---|---|
+| `IX_Edges_ParentPageId`, `IX_Edges_ChildPageId`, `IX_OutboxMessages_JobId` | Foreign-key indexes (added by EF Core): fast cascade deletes and joins |
 | `IX_Jobs_CompletedAt` | Retention cleanup finds expired jobs |
 | `IX_Jobs_Status_LeaseUntil (Status, LeaseUntil)` | Finds jobs whose worker died (lease expired) |
 | `IX_Jobs_CreatedAt (CreatedAt DESC)` | History: most recent first + paging (`OFFSET/FETCH`) |
@@ -276,6 +279,7 @@ WHERE Id = @jobId
 **2. Every write is safe to repeat (no crash on duplicate rows):**
 - Pages: `INSERT ... WHERE NOT EXISTS` on `(JobId, UrlHash)`; if two inserts race, the unique-key violation (SQL errors 2601 / 2627) is caught and treated as "already saved", not as a failure.
 - Edges: same pattern on the primary key.
+- Raw SQL statements (lease UPDATE, `INSERT ... WHERE NOT EXISTS`) bypass the EF audit interceptor, so they set `CreatedAt` / `UpdatedAt` themselves.
 - Counters (`PagesCrawled`) are recalculated from the Pages table at the end, not only incremented, so a retry can't double-count.
 
 **3. Resume instead of restart:** pages already in the table with `IsCrawled = 1` are not fetched again; the BFS frontier is rebuilt from the table.
@@ -395,14 +399,31 @@ Pages and Edges grow fast (up to 200 pages per job), so old data is deleted:
 
 Status: documented; implemented only if time allows (see README "What I would do next").
 
+## 6g. Tests (what proves correctness)
+
+**Unit tests (Crawler.Core) – required:**
+- URL normalization: every row of the table in 7c (relative, `../`, fragments, host case, trailing slash, default ports, protocol-relative, query kept).
+- Ignored schemes: `mailto:`, `tel:`, `javascript:` are not counted.
+- Domain Link Ratio: 2 of 4 internal = 0.5; zero links = 0; all internal = 1; duplicate links on a page counted once.
+- Link extraction: `<a href>` only, unique per page, invalid hrefs skipped.
+
+**Integration test – recommended by the spec (keep, do not cut):**
+- `CrawlEngine` with a fake `IPageFetcher` that serves local HTML fixtures (`tests/fixtures/site/*.html`), and the real repositories on a test database (or EF Core in-memory).
+- Asserts: the right pages and edges, depth limit respected, max-pages limit respected, cycles crawled once, the ratio of each page, Completed status.
+- **Idempotency test:** run the same job twice → same number of Pages and Edges rows.
+
+**API tests (if time):** POST validation returns 400 ProblemDetails; unknown job returns 404.
+
+**CI (cheap, do it):** GitHub Actions workflow: `dotnet build` + `dotnet test` on every push.
+
 ## 7a. API
 
 | Method + URL | Request | Response |
 |---|---|---|
 | `POST /api/jobs` | `{ url, maxDepth? }` | `202 { jobId }` · `400` invalid URL / maxDepth |
 | `GET /api/jobs/{id}` | – | `200 { jobId, url, status, createdAt, startedAt, completedAt, pagesCrawled, failureReason }` · `404` |
-| `GET /api/jobs/{id}/tree` | – | `200 { url, ratio, isInternal, children: [...] }` |
-| `GET /api/jobs?page=1&pageSize=20` | – | `200 { items: [...], page, pageSize, total }` (most recent first) |
+| `GET /api/jobs/{id}/tree` | – | `200 { url, ratio, isInternal, isCrawled, httpStatus, error, outgoingLinks: [urls], children: [...] }` – each node lists its discovered outgoing links (required by the spec). Pending job → empty tree; Failed job → the partial tree saved so far |
+| `GET /api/jobs?page=1&pageSize=20` | – | `200 { items: [...], page, pageSize, total }` (most recent first). `page < 1` or `pageSize` outside 1–100 → 400 |
 | `GET /health` | – | `200 Healthy` (API and Worker) |
 
 ## 7b. React screens
@@ -452,6 +473,14 @@ Every screen has a loading state and an error message.
 | Cycles A→B→A | Visited set per job, no reprocessing |
 | 200 pages reached | Stop, job `Completed`, note "page limit reached" |
 | Redirect to another host | Not followed further (outside the start domain) |
+| `maxDepth = 0` | Only the start page is crawled |
+| Protocol-relative link `//cdn.example.com/x` | Resolved with the page's scheme (`https://cdn.example.com/x`) |
+| Link to the page itself (`/`, `#top`) | Counted as an internal link; not crawled again |
+| Query strings `?a=1` | Kept (different query = different URL) |
+| Content-Type `application/xhtml+xml` | Treated as HTML |
+| Invalid jobId in the route (not a GUID) | 400; unknown GUID → 404 |
+| Tree of a Pending job / Failed job | Empty tree / partial tree saved so far |
+| **SSRF:** URL pointing to `localhost`, private IPs (10.x, 192.168.x, 172.16–31.x) or `169.254.169.254` | Rejected with 400 (the crawler must not be used to reach internal services) |
 | Duplicate Kafka message | Idempotent upserts, no duplicates |
 | Same message redelivered while the first run is still crawling | Job lease: the second run sees a valid lease and skips; unique-key violations are treated as "already saved" (section 5b) |
 | Worker crashes mid-job | Lease expires after 2 min; the redelivered message takes over and resumes from the saved pages |

@@ -54,6 +54,13 @@ services:
       Kafka__BootstrapServers: kafka:29092
     ports:
       - "8080:8080"
+    healthcheck:
+      # The image has no curl, so bash sends the HTTP request. Healthy = migrations are applied.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q Healthy <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
     depends_on: &app-dependencies
       sqlserver:
         condition: service_healthy
@@ -67,7 +74,10 @@ services:
     environment: *app-environment
     ports:
       - "8081:8080"
-    depends_on: *app-dependencies
+    depends_on:
+      <<: *app-dependencies
+      api: # it applies the database migrations
+        condition: service_healthy
 
 volumes:
   sqlserver-data:
