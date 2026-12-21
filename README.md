@@ -6,11 +6,33 @@ Full design with diagrams, tables, a worked example and all edge cases: **[docs/
 
 ## How to run locally
 
-Requirements: Docker Desktop.
+### Prerequisites
+
+| To do this | You need |
+|---|---|
+| Run the system | **Docker Desktop** (Docker Compose v2). Nothing else |
+| Run the tests (`dotnet test`) | **.NET 8 SDK** (`global.json` asks for 8.0.100 or a newer 8.0 feature band) |
+| Run the browser check (`web/e2e`) | **Node 22+** and **Google Chrome** (or set `CHROME_PATH`) |
+
+**Apple Silicon (M1/M2/M3/M4):** the SQL Server image (`mcr.microsoft.com/mssql/server:2022-latest`) is built only for amd64, so Docker runs it under emulation (turn on "Use Rosetta for x86_64/amd64 emulation" in Docker Desktop). It starts more slowly (allow a minute or two for the first start) and needs at least 2 GB of memory for Docker. The other images run natively.
+
+### Start
 
 ```bash
 docker compose up -d --build --wait
 ```
+
+The first build downloads the NuGet and npm packages and takes a few minutes. `--wait` returns when everything is healthy.
+
+Ports on your machine (they must be free):
+
+| Port | What |
+|---|---|
+| 3000 | React UI (nginx) |
+| 8080 | Crawl API |
+| 1433 | SQL Server (user `sa`, see the password note below) |
+| 9092 | Kafka (for tools on your machine; the services talk to `kafka:29092` inside Docker) |
+| random | Each worker (health and metrics): see `docker compose ps` |
 
 | What | URL |
 |---|---|
@@ -33,6 +55,33 @@ Stop: `docker compose down` (add `-v` to delete the data).
 
 The local SQL Server password is a throwaway development default. Override it with `MSSQL_SA_PASSWORD` in a `.env` file (see `.env.example`).
 
+### Follow one job in the logs
+
+The logs are JSON, one line per event, and every line about a job has its `jobId` in the log scope (API → outbox → worker). Put the id that `POST /api/jobs` returned in the command:
+
+```bash
+docker compose logs -t --no-log-prefix api worker | grep <jobId> | sort | grep -oE '"Message":"(Job|Outbox|Page|Message)[A-Za-z]+[^"]*"' | awk '!seen[$0]++'
+```
+```
+"Message":"JobCreated https://example.com 2"
+"Message":"OutboxMessagePublished 1"
+"Message":"JobStarted 1"
+"Message":"JobCompleted 1 0 4273 False"
+```
+For the complete lines, use only `docker compose logs --no-log-prefix api worker | grep <jobId>`. (`PageCrawled` is logged at Debug level, so it is not shown with the default settings.)
+
+### Inspect the DLQ
+
+Messages that can't be processed (not valid JSON, or a job that failed 3 times) go to the topic `crawl-jobs-dlq`, with the reason in the headers. The key is the `jobId`:
+
+```bash
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic crawl-jobs-dlq --from-beginning --timeout-ms 5000 --formatter-property print.key=true --formatter-property print.headers=true
+```
+```
+error:The message is not valid JSON,attempts:0,originalTopic:crawl-jobs,messageId:,correlationId:...   <key>   <message>
+```
+After 5 seconds without messages the consumer stops with a `TimeoutException`: that is normal. To create a message for a try: `echo "broken" | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic crawl-jobs`.
+
 ## How to run the tests
 
 ```bash
@@ -42,11 +91,13 @@ No test needs Docker or the internet.
 - **Unit tests:** URL normalization, link extraction, the Domain Link Ratio, request validation (including SSRF), exceptions, the audit interceptor, the outbox publisher, the tree builder, paging, and the HTTP fetcher (retries, redirects, size limit, private addresses blocked before connecting).
 - **Integration tests:** the real crawl engine and repositories on an in-memory SQLite database (unlike EF Core's InMemory provider, SQLite enforces unique indexes), with local HTML files in `tests/fixtures/site` as the website. They check pages, edges, ratios, depth and page limits, cycles, redirects and a failed start page. The idempotency test crashes the crawl after 0 to 4 pages, runs it again, and checks that the rows are identical to a clean run.
 - **Message handler tests:** job lease, duplicate delivery, waiting for a dead worker's lease, retries, the DLQ, poison messages and shutdown.
+- **HTTP tests:** the real API and worker run in memory (`WebApplicationFactory`, SQLite, no Kafka): status codes and ProblemDetails, `/health`, and the `jobId` in the log scope.
+
+**Every test case, with the edge case it covers and where it is tested: [docs/TESTS.md](docs/TESTS.md).**
 - **Not covered by automated tests:** the React UI, and SQL Server itself. I checked both by hand: the whole flow in a headless browser against `http://localhost:3000` (start, progress, tree, history and error states), and the unique keys, cascade deletes and a killed worker against the real SQL Server and Kafka in Docker.
 
 Check the UI end to end (with the system running; needs Node 22+ and Chrome, no `npm install`): `node web/e2e/ui-check.mjs`. It starts a crawl of `https://www.iana.org/` (depth 1) in a headless browser and checks progress, the tree, history and the error screens.
 
-CI: `.github/workflows/ci.yml` builds and tests on every push, and builds the Docker images.
 
 ## Architecture in short
 
@@ -176,6 +227,19 @@ The offset is committed only after the job is finished or the DLQ write succeeds
 5. **The React UI** – kept simple.
 6. **README and CI.**
 
+## CI/CD
+
+**CI today** (`.github/workflows/ci.yml`): on every push and pull request it restores, builds and tests the solution, and runs `docker compose build`. The build on `main` is green.
+
+**The configuration is ready for CD.** Every limit is an `IOptions` setting with a default in `appsettings.json`, overridden by environment variables (for example `Crawler__MaxPagesPerJob`), and validated on startup, so a wrong value stops the application at once. The full table is in [docs/DESIGN.md](docs/DESIGN.md) section 6e.
+
+**CD (designed, not implemented)** (see DESIGN.md 6e-2):
+1. Build the images **once**, tag them with the commit SHA, and push them to a registry (for example Azure Container Registry).
+2. Deploy to **dev** automatically with Helm (`values-dev.yaml` becomes a ConfigMap). Run the EF Core migrations as a Kubernetes Job **before** the pods start.
+3. Deploy to **prod** after a manual approval (`values-prod.yaml`).
+4. Secrets (the SQL password) come from the CI secret store or Azure Key Vault into Kubernetes Secrets, and are never in values files or in git.
+5. The **same image** runs in every environment; only the configuration changes.
+
 ## What I cut (and why)
 
 - **Cancel job** – optional in the spec; the `Canceled` status exists in the model.
@@ -197,6 +261,7 @@ The offset is committed only after the job is finished or the DLQ write succeeds
 - The worker ignores HTTP proxy settings (`UseProxy = false`), because the SSRF check must see the real IP address of the site.
 - The React UI polls every 2 seconds. It has no automated tests.
 - With several API instances the outbox could publish a message twice (safe, because the worker is idempotent).
+- The API applies the EF Core migrations at startup, which is right for one instance. With several API pods, run the migrations as a separate Kubernetes Job before the pods: EF Core 8 has no migration lock, so two pods that migrate at the same time can collide. (The `READ_COMMITTED_SNAPSHOT` migration also ends other open connections of the database while it runs.)
 - OpenTelemetry is pinned to 1.16.0 (the newest version does not support .NET 8); the Prometheus exporter is a beta package.
 - Behind a TLS-inspecting proxy, put its CA certificate in the git-ignored `certs/` folder before building the images.
 
@@ -205,7 +270,7 @@ The offset is committed only after the job is finished or the DLQ write succeeds
 - One message per page (fan-out), so several workers crawl one job in parallel.
 - Cancel job; SSE / SignalR instead of polling.
 - Data retention: a daily cleanup of jobs older than 30 days, with cascade deletes in batches.
-- Outbox with `WITH (UPDLOCK, READPAST)` for several API instances.
+- Outbox with `WITH (UPDLOCK, READPAST)` for several API instances, and the migrations as a Kubernetes Job (see Known limitations).
 - Authentication and a `UserId` column, with an index on `(UserId, CreatedAt)`.
 - Dev and prod environments on Kubernetes: ConfigMaps for settings, Kubernetes Secrets from Azure Key Vault for the SQL password, the same image everywhere.
 - robots.txt and per-host rate limiting.
