@@ -146,6 +146,7 @@ erDiagram
         nvarchar FailureReason
         int PagesCrawled
         int PagesFailed
+        int Attempts
         bit LimitReached
         decimal AverageRatio
         nvarchar LeaseOwner
@@ -201,7 +202,7 @@ erDiagram
 | `IX_Jobs_CreatedAt (CreatedAt DESC)` | History: most recent first + paging (`OFFSET/FETCH`) |
 | `UX_Pages_JobId_UrlHash (JobId, UrlHash)` UNIQUE | Idempotency + de-dup. Hash (SHA-256) because SQL Server index keys are limited to 1700 bytes and URLs can be longer |
 | `PK_Edges (JobId, ParentPageId, ChildPageId)` | Idempotency: the same edge cannot be inserted twice |
-| `IX_Pages_JobId` INCLUDE (NormalizedUrl, Depth, DomainLinkRatio, DiscoveredFromPageId, IsInternal, IsCrawled, HttpStatus, Error) | Covering index: builds the tree for one job without touching the table |
+| Pages clustered on `(JobId, Id)`, nonclustered primary key on `Id` | All pages of one job are stored together, so the tree query reads one contiguous range, with no duplicated covering index |
 | `UX_OutboxMessages_MessageId` UNIQUE | No duplicate message rows |
 | `IX_OutboxMessages_SentAt` (filtered: `SentAt IS NULL`) | The publisher finds unsent messages fast |
 
@@ -275,8 +276,9 @@ WHERE Id = @jobId
   AND (Status = 'Pending' OR (Status = 'Running' AND LeaseUntil < @now))
 ```
 - 1 row updated → this worker owns the job and starts (or resumes) it.
-- 0 rows → another worker is running it (lease still valid) or it already finished → log `DuplicateDeliverySkipped`, commit the offset, done.
-- While crawling, the owner renews `LeaseUntil` every 30s (heartbeat). If the worker dies, the lease expires and a redelivered message can take over.
+- 0 rows and the job is finished → log `DuplicateDeliverySkipped`, commit the offset, done.
+- 0 rows and the job is `Running` with a valid lease → **do not commit and do not skip**: wait until `LeaseUntil`, then try to claim again. Either the other run finishes (the job is now finished → skip) or its worker died (the lease expires → this run takes over). The message is never lost.
+- Lease length 30s; the owner renews it every 10s (heartbeat). A dead worker is detected within 30s.
 
 **2. Every write is safe to repeat (no crash on duplicate rows):**
 - Pages: `INSERT ... WHERE NOT EXISTS` on `(JobId, UrlHash)`; if two inserts race, the unique-key violation (SQL errors 2601 / 2627) is caught and treated as "already saved", not as a failure.
@@ -286,7 +288,20 @@ WHERE Id = @jobId
 
 **3. Resume instead of restart:** pages already in the table with `IsCrawled = 1` are not fetched again; the BFS frontier is rebuilt from the table.
 
-**4. Kafka settings:** `max.poll.interval.ms` is set above the maximum job time, and a job has its own time limit, so normal jobs never trigger a rebalance.
+**4. Kafka settings:** `AutoOffsetReset = Earliest` (a message published before the worker joins is not lost); topics are created at startup (`crawl-jobs` with 3 partitions, `crawl-jobs-dlq`); `max.poll.interval.ms` is above the job time limit (`Crawler__JobTimeoutMinutes`, default 10), so a normal job never triggers a rebalance.
+
+## 5c. Worker rules (final, after design review)
+- **Claim:** compare-and-set (5b); `Jobs.Attempts` is incremented on every claim. After `Kafka__MaxProcessingAttempts` (3) the message goes to the DLQ and the job is `Failed`.
+- **Poison message** (can't be parsed): straight to the DLQ; the Kafka key is the jobId, so the job is marked `Failed` too. The offset is committed only after the DLQ write succeeds.
+- **Start page unreachable / 404 / 403:** job `Failed` with a reason. No DLQ, no job-level retry (it is a result, not a crash).
+- **Start page redirects to another host** (e.g. `example.com` → `www.example.com`): follow it once and use the final host as `StartHost` (saved on the job), so the crawl isn't empty.
+- **Redirects inside the crawl:** the final URL is normalized; if it was already visited, the page is not crawled again.
+- **Every page is saved atomically:** the page result, its new child pages and its edges in **one** `SaveChanges`. Existing hashes for the job are loaded once per page, new rows are added with `AddRange` (no per-link round trips); on a unique-key violation the page is reloaded and retried.
+- **Failed page** (retries exhausted, over 2 MB, not HTML): saved with `Error`, the crawl continues. On resume, only pages with no result and no error are fetched.
+- **Job time limit:** `Crawler__JobTimeoutMinutes` (10). On timeout the job is `Failed` ("Job time limit reached") and the partial tree is kept.
+- **Finish:** `AverageRatio`, `PagesCrawled`, `PagesFailed` and `LimitReached` are computed from the Pages table and saved on the job.
+- **SSRF:** the IP is checked in the HTTP `ConnectCallback`, so every connection, including redirects, is checked.
+- **Scaling:** 3 partitions; each worker runs one job at a time; `docker compose up --scale worker=2` works (no fixed host port on the worker).
 
 ## 6. Retries and DLQ
 | Failure | Transient? | Handling |
@@ -335,7 +350,7 @@ Every table has `CreatedAt` and `UpdatedAt` (UTC, `datetime2`). They are set aut
 
 **Per-job statistics** in `GET /api/jobs/{id}`: pagesCrawled, pagesFailed, durationMs, averageRatio, limitReached. `AverageRatio` is computed once when the job finishes and stored on the job, so polling every 2s reads one row and never aggregates the Pages table.
 
-**Health:** `/health` checks SQL Server and Kafka (not only "process is up").
+**Health:** `/health` checks SQL Server and Kafka. In the API, Kafka down is **Degraded** (the outbox keeps accepting jobs); in the worker it is **Unhealthy**. Compose uses `restart: unless-stopped` for the API and the worker.
 
 ## 6d. Error handling
 
@@ -397,7 +412,7 @@ The assessment runs locally with Docker Compose only. In a real deployment:
 Principles: the same Docker image runs in every environment; only configuration and secrets change. Secrets are never committed, printed in logs, or baked into images.
 
 ## 6f. Data retention
-Pages and Edges grow fast (up to 200 pages per job), so old data is deleted:
+Pages and Edges grow fast: a job crawls up to 200 pages, but every discovered link (including external ones) becomes a Pages row, so one job can have thousands of rows. Old data is deleted:
 - A `RetentionCleanupService` (BackgroundService) runs once a day and deletes jobs completed more than `Retention__Days` days ago (default 30).
 - Foreign keys from Jobs use `ON DELETE CASCADE` (Jobs → Pages, Jobs → Edges, Jobs → OutboxMessages). Pages → Edges uses `NO ACTION`, because SQL Server rejects two cascade paths to the same table.
 - Deletes run in batches of 1,000 to avoid long locks.
@@ -413,10 +428,10 @@ Status: documented; implemented only if time allows (see README "What I would do
 - Domain Link Ratio: 2 of 4 internal = 0.5; zero links = 0; all internal = 1; duplicate links on a page counted once.
 - Link extraction: `<a href>` only, unique per page, invalid hrefs skipped.
 
-**Integration test – recommended by the spec (keep, do not cut):**
+**Integration test – recommended by the spec (keep, do not cut):** uses SQLite in-memory (or the compose SQL Server), not EF InMemory, because EF InMemory ignores unique indexes.
 - `CrawlEngine` with a fake `IPageFetcher` that serves local HTML fixtures (`tests/fixtures/site/*.html`), and the real repositories on a test database (or EF Core in-memory).
 - Asserts: the right pages and edges, depth limit respected, max-pages limit respected, cycles crawled once, the ratio of each page, Completed status.
-- **Idempotency test:** run the same job twice → same number of Pages and Edges rows.
+- **Idempotency test:** make the crawl fail after N pages, run it again, and check there are no duplicate Pages or Edges rows and the result equals a clean run.
 
 **API tests (if time):** POST validation returns 400 ProblemDetails; unknown job returns 404.
 
@@ -458,14 +473,14 @@ Every screen has a loading state and an error message.
 
 | Interface | Why |
 |---|---|
-| `IMessagePublisher` / `IMessageConsumer` | Swap Kafka for RabbitMQ without touching the domain |
+| `IMessagePublisher` | Swap Kafka for RabbitMQ on the publishing side without touching the domain (consumers stay broker-specific: offsets and partitions don't map cleanly) |
 | `IPageFetcher` | Real HTTP in production, local HTML fixtures in the integration test |
 | `IJobRepository` / `IPageRepository` | Domain logic independent of EF Core |
 
 ## 7. Edge cases
 | Case | Behavior |
 |---|---|
-| Invalid URL, non-http(s) scheme | 400 Bad Request |
+| Invalid URL, non-http(s) scheme, or longer than 2,048 characters | 400 Bad Request |
 | maxDepth < 0 or > 5 | 400 Bad Request |
 | Start URL unreachable, or returns 404 / 403 | Job `Failed`, FailureReason (e.g. "Start page returned 404") |
 | Start URL is not HTML | Job `Completed`, 1 page, ratio 0 |
