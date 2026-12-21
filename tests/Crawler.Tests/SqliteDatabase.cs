@@ -22,10 +22,11 @@ public sealed class SqliteDatabase : IDisposable
         .UseSqlite(_connectionString)
         .AddInterceptors(new AuditInterceptor(TimeProvider.System));
 
-    public CrawlerDbContext CreateContext()
+    public CrawlerDbContext CreateContext(params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] extraInterceptors)
     {
         var options = new DbContextOptionsBuilder<CrawlerDbContext>();
         Configure(options);
+        options.AddInterceptors(extraInterceptors);
         return new CrawlerDbContext(options.Options);
     }
 

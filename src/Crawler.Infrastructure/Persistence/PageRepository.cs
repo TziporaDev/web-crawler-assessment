@@ -67,12 +67,14 @@ public class PageRepository(CrawlerDbContext db) : IPageRepository
     private async Task<List<Page>> SaveVisitOnceAsync(
         Page page, IReadOnlyList<PageLink> links, CancellationToken cancellationToken)
     {
+        // Only the pages that this page links to (WHERE JobId = @j AND UrlHash IN (...), the unique index), not all
+        // pages of the job: a job can have thousands. A link to the page itself is found too, because it is saved.
+        var linkHashes = links.Select(link => Page.HashUrl(link.NormalizedUrl)).ToList();
         var saved = await db.Pages
-            .Where(other => other.JobId == page.JobId && other.Id != page.Id)
+            .Where(other => other.JobId == page.JobId && linkHashes.Contains(other.UrlHash))
             .Select(other => new { other.Id, other.UrlHash })
             .ToListAsync(cancellationToken);
         var idsByHash = saved.ToDictionary(other => Convert.ToHexString(other.UrlHash), other => other.Id);
-        idsByHash[Convert.ToHexString(page.UrlHash)] = page.Id; // a page can link to itself
 
         var savedChildren = await db.Edges
             .Where(edge => edge.JobId == page.JobId && edge.ParentPageId == page.Id)
