@@ -43,6 +43,7 @@ export function StartCrawlPage() {
           <input
             type="number"
             min={0}
+            max={5}
             placeholder="default"
             value={maxDepth}
             onChange={(e) => setMaxDepth(e.target.value)}
