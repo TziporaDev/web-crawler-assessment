@@ -35,7 +35,7 @@ export function StartCrawlPage() {
             required
             placeholder="https://example.com"
             value={url}
-            onChange={(e) => setUrl(e.target.value)}
+            onChange={(e) => { setUrl(e.target.value); setError(null) }}
           />
         </label>
         <label>
@@ -46,7 +46,7 @@ export function StartCrawlPage() {
             max={5}
             placeholder="default"
             value={maxDepth}
-            onChange={(e) => setMaxDepth(e.target.value)}
+            onChange={(e) => { setMaxDepth(e.target.value); setError(null) }}
           />
         </label>
         <button type="submit" disabled={submitting}>

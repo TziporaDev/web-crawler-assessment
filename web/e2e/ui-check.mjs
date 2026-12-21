@@ -191,6 +191,16 @@ async function check() {
   expect(await js('!document.querySelector("button[type=submit]").disabled'), 'the button stays disabled after an error');
   pass('API error is shown and the button works again', apiError);
 
+  // The old message must not stay on screen when the user edits the form.
+  await type('input[type=url]', 'https://example.com');
+  expect(await js('!document.querySelector("[role=alert]")'), 'the error is still shown after the user edited the URL');
+  await type('input[type=url]', 'http://localhost'); // the same invalid URL: the same error, then the depth is edited
+  await click('button[type=submit]');
+  await waitFor('!!document.querySelector("[role=alert]")', 'the API error message, second time');
+  await type('input[type=number]', '2');
+  expect(await js('!document.querySelector("[role=alert]")'), 'the error is still shown after the user edited the depth');
+  pass('The error disappears when the URL or the depth is edited');
+
   // 3. A real crawl, depth 1 to keep it short
   await type('input[type=url]', CRAWL_URL);
   await type('input[type=number]', '1');
