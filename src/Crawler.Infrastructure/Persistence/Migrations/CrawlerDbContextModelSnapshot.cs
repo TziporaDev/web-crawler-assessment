@@ -238,6 +238,8 @@ namespace Crawler.Infrastructure.Persistence.Migrations
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
 
+                    b.HasIndex("DiscoveredFromPageId");
+
                     b.HasIndex("JobId", "Id")
                         .IsUnique()
                         .HasDatabaseName("CX_Pages_JobId_Id");
@@ -285,6 +287,11 @@ namespace Crawler.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("Crawler.Core.Entities.Page", b =>
                 {
+                    b.HasOne("Crawler.Core.Entities.Page", null)
+                        .WithMany()
+                        .HasForeignKey("DiscoveredFromPageId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
                     b.HasOne("Crawler.Core.Entities.Job", null)
                         .WithMany()
                         .HasForeignKey("JobId")

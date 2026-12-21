@@ -45,7 +45,16 @@ public class CrawlerDbContext(DbContextOptions<CrawlerDbContext> options) : DbCo
 
             page.HasIndex(p => new { p.JobId, p.UrlHash }).IsUnique().HasDatabaseName("UX_Pages_JobId_UrlHash");
 
+            // DELETE BEHAVIOR OF THE FOREIGN KEYS (DESIGN.md section 3). Only the keys to Jobs cascade:
+            // deleting a job deletes its pages, edges and outbox messages. Every key between Pages and Edges
+            // (Edges -> Pages twice, Pages -> Pages) is NO ACTION on purpose. SQL Server allows only one cascade
+            // path from a table to another table, and a second path (Jobs -> Edges and Jobs -> Pages -> Edges) is
+            // rejected when the migration runs ("may cause cycles or multiple cascade paths"). It is safe
+            // because the cascade from Jobs removes all the rows in one statement, and NO ACTION is checked at the
+            // end of the statement. Deleting a single page by hand is blocked while a row still points to it.
             page.HasOne<Job>().WithMany().HasForeignKey(p => p.JobId).OnDelete(DeleteBehavior.Cascade);
+            // The page that first found this page (the tree). Null for the start page.
+            page.HasOne<Page>().WithMany().HasForeignKey(p => p.DiscoveredFromPageId).OnDelete(DeleteBehavior.NoAction);
         });
 
         model.Entity<Edge>(edge =>
@@ -53,7 +62,7 @@ public class CrawlerDbContext(DbContextOptions<CrawlerDbContext> options) : DbCo
             edge.HasKey(e => new { e.JobId, e.ParentPageId, e.ChildPageId });
 
             edge.HasOne<Job>().WithMany().HasForeignKey(e => e.JobId).OnDelete(DeleteBehavior.Cascade);
-            // SQL Server rejects two cascade paths to one table, so only Jobs cascades.
+            // NO ACTION: see the comment at the foreign keys of Pages.
             edge.HasOne<Page>().WithMany().HasForeignKey(e => e.ParentPageId).OnDelete(DeleteBehavior.NoAction);
             edge.HasOne(e => e.ChildPage).WithMany().HasForeignKey(e => e.ChildPageId).OnDelete(DeleteBehavior.NoAction);
         });
